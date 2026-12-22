@@ -29,6 +29,8 @@ class GroomConfig:
     supplement_limit: float
     part_fraction: float = 0.0
     legacy: bool = False
+    support_depth_mm: float = 30.0
+    drape_fraction: float = 0.0
 
     @classmethod
     def classic(cls):
@@ -95,6 +97,8 @@ class GroomConfig:
             supplement_y=line - scale,
             supplement_limit=hi[1] + 10 * scale,
             part_fraction=0.0,
+            support_depth_mm=30.0,
+            drape_fraction=0.0,
             color=(0.12, 0.07, 0.04),
         )
         if set(style) - set(data):
@@ -112,6 +116,8 @@ class GroomConfig:
             not all(np.isscalar(v) and np.isfinite(v) for v in data.values())
             or data["scale"] <= 0
             or not 0 <= data["part_fraction"] <= 0.5
+            or not 2 <= data["support_depth_mm"] <= 250
+            or not 0 <= data["drape_fraction"] <= 0.9
         ):
             raise ValueError("Invalid style parameter")
         return cls(**data, color=tuple(rgb))

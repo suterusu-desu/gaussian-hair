@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from .hair_fit import Scalp, resample
-from .hair_groom import sample, scatter
+from .hair_groom import photograph_support, sample, scatter, strand_shape
 from .hair_volume import Capture, Volume, project
 from .strand_binding import triangle_feet, unit
 from .strand_clearance import Probe, check
@@ -86,6 +86,38 @@ def connect(curves, target, width, rng):
     for i in range(n):
         p[i, 1:] = resample(p[i, 1:], k - 1)
     return p
+
+
+def supported_routes(
+    scalp, probe, original, proposed, radii, host, capture, views, *, train
+):
+    """Accept whole lock edits only in the training views observing this layer.
+
+    An isolated bust may expose background in front of a continuous back
+    curtain. Supply the calibrated views of the edited surface explicitly.
+    Preserve the seated segment, binding and radii. Run full release checks
+    on the merged groom before export.
+    """
+    if not len(views) or not set(views).issubset(train) or min(views) < 0:
+        raise ValueError("Expected training views of the edited layer")
+    if (
+        original.ndim != 3
+        or original.shape[1] < 3
+        or original.shape[2] != 3
+        or original.shape != proposed.shape
+        or radii.shape != original.shape[:2]
+        or not np.array_equal(original[:, :2], proposed[:, :2])
+        or not np.isfinite(proposed).all()
+    ):
+        raise ValueError("Expected finite curves with unchanged seated segments")
+    _, bad = strand_shape(proposed)
+    valid = ~bad
+    hits, _ = check(
+        probe, proposed * 0.001, radii * 0.001, host, scalp.v * 0.001, scalp.t
+    )
+    valid &= ~hits.any(1)
+    valid &= photograph_support(capture, scalp, proposed, views) < 4
+    return np.where(valid[:, None, None], proposed, original), valid
 
 
 def host_margin(target, scalp, probe, margin):

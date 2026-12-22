@@ -211,16 +211,18 @@ def supplement(scalp, probe, base, fit, capture, views, count):
     additional guides away from the exposed part. Reject unsupported shafts
     before combining them with the source groom.
     """
-    from scipy.ndimage import gaussian_filter1d
-
-    from .hair_fit import resample
-    from .hair_groom import children, clearance_margin, photograph_support, undercoat
+    from .hair_groom import (
+        children,
+        clearance_margin,
+        photograph_support,
+        primary_curves,
+        undercoat,
+    )
 
     rng = np.random.default_rng(924)
-    primary = np.array(
-        [resample(gaussian_filter1d(q, 1.05, axis=0), 52) for q in fit["curves"]]
+    primary = primary_curves(
+        fit["curves"], scalp.centers[fit["host"]], base["points"].shape[1]
     )
-    primary[:, 0] = scalp.centers[fit["host"]]
     q, h, _, _ = undercoat(scalp, primary, rng, count, sections=True)
     x, y, z = q[:, 0].T
     seam = np.abs(x - np.interp(z, *scalp.part.T))

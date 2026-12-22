@@ -74,9 +74,16 @@ def clearance_margin(probe, scalp, curves, normal, root):
     tri = scalp.v[scalp.t[ids.ravel()]]
     feet = triangle_feet(curves.reshape(-1, 3), tri)[0].reshape(curves.shape)
     n = scalp.normal[ids]
-    signed = ((curves - feet) * n).sum(2)
+    delta = curves - feet
+    signed = (delta * n).sum(2)
     margin = np.minimum(np.arange(curves.shape[1]) * 0.68, 1.9)
     lift = np.maximum(0, margin[None, :] - signed)
+    # A nearest triangle can end at a crease or the rim of the neck.
+    # Its tangent plane is not a collision surface beyond the local patch.
+    # Fade out the heuristic there. The exact swept-radius tests still
+    # reject penetrating guides, children and finished strands.
+    distance = np.linalg.norm(delta, axis=2)
+    lift *= np.clip((12.0 - distance) / 6.0, 0, 1)
     lift[:, 0] = 0
     moved = curves + gaussian_filter1d(n * lift[:, :, None], 0.85, axis=1)
     moved[:, 0] = root
@@ -217,16 +224,82 @@ def part_extensions(scalp, primary, count, rng):
     return path, h, bary, owner
 
 
+def primary_curves(curves, roots, stations=None):
+    """Keep one station count across a batch, including its longest lock."""
+    paths = gaussian_filter1d(curves, 1.05, axis=1)
+    lengths = np.linalg.norm(np.diff(paths, axis=1), axis=2).sum(1)
+    lengths += np.linalg.norm(paths[:, 0] - roots, axis=1)
+    # Leave room below the 9 mm release limit for tip extension, curl and scatter.
+    if stations is None:
+        stations = max(52, 1 + int(np.ceil(lengths.max() / 5.5)))
+    if stations > 52:
+        # Include the seated root in arc length to avoid an oversized first edge.
+        paths[:, 0] = roots
+    primary = np.array([resample(q, stations) for q in paths])
+    primary[:, 0] = roots
+    return primary
+
+
+def drape(scalp, primary, rng, count):
+    """Connect area-sampled follicles to hanging locks on the same side.
+
+    Follow the observed distal waves at several depths. The hidden segment
+    leaves the scalp along its normal and joins the downward tangent.
+    """
+    cfg = scalp.config
+    axis = np.array([cfg.center_x, 0, cfg.center_z])
+    fall = primary[:, -1, 1] - primary[:, 0, 1]
+    ids = np.flatnonzero(fall > 130 * cfg.scale)
+    if not len(ids):
+        raise ValueError("Drape needs observed hanging locks")
+    weights = scalp.prob * np.clip(
+        1 + (scalp.centers[:, 2] - cfg.center_z) / (40 * cfg.scale), 0.05, 2
+    )
+    hosts = rng.choice(len(weights), count, p=weights / weights.sum())
+    roots, h, bary = attach(scalp, scalp.centers[hosts], rng, 0.0)
+    n = primary.shape[1]
+    level = np.maximum(roots[:, 1] + 60 * cfg.scale, cfg.side_y + 65 * cfg.scale)
+    mid = np.argmin(abs(primary[ids, :, 1] - np.median(level)), axis=1)
+    target = primary[ids, mid] - axis
+    target[:, 1] = 0
+    direction = roots - axis
+    direction[:, 1] = 0
+    side = roots[:, 0] - part_axis(scalp, roots[:, 2], True)
+    cost = 1 - unit(direction) @ unit(target).T
+    cost += 2 * (side[:, None] * target[:, 0] < 0)
+    owner = ids[np.argmin(cost + rng.exponential(0.14, cost.shape), axis=1)]
+    locks = primary[owner]
+    join = np.argmin(abs(locks[:, :, 1] - level[:, None]), axis=1).clip(2, n - 4)
+    t = np.linspace(0, 1, n)[None, :]
+    start = join[:, None] / (n - 1)
+    end = np.maximum(start + 0.02, rng.uniform(0.88, 1.025, (count, 1)))
+    tail = sample(locks, start + (end - start) * t)
+    # Compress the volume around the growth axis to fill behind the outer layer.
+    depth = rng.uniform(0.60, 1.01, (count, 1, 1))
+    tail += (axis - tail) * (1 - depth) * [1, 0, 1]
+    tail += rng.normal(0, 5 * cfg.scale, (count, 1, 3))
+    a, b = roots[:, None], tail[:, :1]
+    span = np.linalg.norm(b - a, axis=2, keepdims=True)
+    c = a + scalp.normal[h, None] * np.minimum(0.58 * span, 65 * cfg.scale)
+    tangent = unit(tail[:, 3:4] - b + [0, 8 * cfg.scale, 0])
+    e = b - tangent * np.minimum(0.26 * span, 40 * cfg.scale)
+    u = t[:, ::2, None]
+    bridge = (1 - u) ** 3 * a + 3 * (1 - u) ** 2 * u * c
+    bridge += 3 * (1 - u) * u**2 * e + u**3 * b
+    path = np.concatenate([bridge[:, :-1], tail], axis=1)
+    paths = np.array([resample(q, n) for q in path])
+    return paths, h, bary, owner
+
+
 def bundles(scalp, fit, probe, rng, count, sections=False):
     """Outer photographic guides and shorter inferred fibers under them."""
     part_count = round(count * scalp.config.part_fraction)
     count -= part_count
+    hanging = round(count * scalp.config.drape_fraction)
+    count -= hanging
     outer = round(count * (0.54 if sections else 0.45))
     inner = round(count * 0.15)
-    primary = np.array(
-        [resample(gaussian_filter1d(q, 1.05, axis=0), 52) for q in fit["curves"]]
-    )
-    primary[:, 0] = scalp.centers[fit["host"]]
+    primary = primary_curves(fit["curves"], scalp.centers[fit["host"]])
     weight = fit["width"] ** 1.35
     idx = rng.choice(len(primary), outer, p=weight / weight.sum())
     width = fit["width"][idx, None, None]
@@ -284,6 +357,13 @@ def bundles(scalp, fit, probe, rng, count, sections=False):
     bary = np.concatenate([bary, b])
     root = np.concatenate([root, coat[:, 0]])
     owners = np.r_[idx, guide, other]
+    if hanging:
+        locks, faces, weights, source = drape(scalp, primary, rng, hanging)
+        p = np.concatenate([p, locks])
+        host = np.r_[host, faces]
+        bary = np.concatenate([bary, weights])
+        root = np.concatenate([root, locks[:, 0]])
+        owners = np.r_[owners, source]
     if part_count:
         locks, faces, weights, source = part_extensions(scalp, primary, part_count, rng)
         p = np.concatenate([p, locks])
@@ -344,6 +424,16 @@ def photograph_support(capture, scalp, curves, views):
     return worst
 
 
+def strand_shape(points):
+    """Return segment lengths in mm and the per-strand rejection mask."""
+    segments = np.diff(points, axis=1)
+    lengths = np.linalg.norm(segments, axis=2)
+    axes = unit(segments)
+    turn = (axes[:, 1:] * axes[:, :-1]).sum(2)
+    bad = (lengths.min(1) < 0.035) | (lengths.max(1) > 9) | (turn.min(1) < -0.15)
+    return lengths, bad
+
+
 def export(
     path,
     scalp,
@@ -378,10 +468,7 @@ def export(
         bad, stats = check(probe, moved, radii * 0.001, host, v, scalp.t)
         reports[name] = stats
         failures |= bad.any(1)
-    segments = np.diff(p, axis=1)
-    lengths = np.linalg.norm(segments, axis=2)
-    turn = (unit(segments[:, 1:]) * unit(segments[:, :-1])).sum(2)
-    shape_bad = (lengths.min(1) < 0.035) | (lengths.max(1) > 9) | (turn.min(1) < -0.15)
+    lengths, shape_bad = strand_shape(p)
     runs = photograph_support(capture, scalp, p, views)
     # Leave a fine, irregular seam on the photographed part. Suppress only
     # fibers lying across it, without moving roots after attachment.
@@ -506,7 +593,7 @@ def main():
             ids = np.repeat(strokes, 4)
             p0 = np.load(args.initial)["curves"][ids]
             p1 = np.load(args.fit)["curves"][ids]
-            p = np.array([resample(a, 52) for a in 0.78 * p0 + 0.22 * p1])
+            p = np.array([resample(a, q.shape[1]) for a in 0.78 * p0 + 0.22 * p1])
             root, hh, bb = attach(scalp, p[:, 0], rng, 1.2)
             p += scatter(p, rng, rng.uniform(0.2, 1.1, (len(p), 1, 1)), 0.5)
             p = clearance_margin(probe, scalp, p, scalp.normal[hh], root)

@@ -17,6 +17,9 @@ from .strand_binding import GROUPS, contacts, frame, transport, triangle_feet, u
 class Probe:
     """Compile the independent analytic BVH probe once; no private geometry enters the code cache."""
 
+    # Matches the per-request point bound in the native worker.
+    max_points = 10_000_000
+
     def __init__(self, cache, *, native=True):
         if not native:
             self.exe = None
@@ -114,6 +117,17 @@ class Probe:
             or triangles.max() >= len(vertices)
         ):
             raise ValueError("Invalid host mesh")
+        if k > self.max_points:
+            raise ValueError("A single strand exceeds the clearance worker limit")
+        if n * k > self.max_points:
+            # Never split a strand. Its first segment has special seating rules.
+            batch = self.max_points // k
+            chunks = []
+            for start in range(0, n, batch):
+                rows = slice(start, start + batch)
+                r = None if radius is None else radius[rows]
+                chunks.append(self._run(vertices, triangles, p[rows], r, mode))
+            return np.concatenate(chunks)
         if self.exe is None:
             from .clearance_python import query
 

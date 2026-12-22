@@ -69,9 +69,8 @@ class Scalp:
         for j in range(3):
             np.add.at(normals, self.t[:, j], face)
         directions = unit(normals[ok])
-        samples = (
-            self.v[ok, None] + directions[:, None] * np.arange(1, 31, 2)[None, :, None]
-        )
+        reach = np.arange(1, self.config.support_depth_mm + 0.5, 2)
+        samples = self.v[ok, None] + directions[:, None] * reach[None, :, None]
         evidence = volume.lookup(volume.density, samples) * volume.lookup(
             volume.support, samples
         )
