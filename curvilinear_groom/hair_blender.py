@@ -1,0 +1,297 @@
+"""Materialize connected capture-space fibers in a Blender worker."""
+
+import numpy as np
+
+
+def add_curves(path, matrix=None, material=None):
+    """Import one strand archive, optionally baking an actor-to-world similarity."""
+    import bpy
+
+    with np.load(path) as data:
+        points, radii, offsets, colors = (
+            data[k] for k in ("points", "radii", "offsets", "colors")
+        )
+    if (
+        points.shape != (len(radii), 3)
+        or radii.ndim != 1
+        or offsets.ndim != 1
+        or offsets.dtype.kind not in "iu"
+        or colors.shape != (len(offsets) - 1, 3)
+        or len(offsets) < 2
+        or offsets[0] != 0
+        or offsets[-1] != len(points)
+        or (np.diff(offsets.astype(np.int64)) < 2).any()
+        or not np.isfinite(points).all()
+        or not np.isfinite(colors).all()
+        or not np.isfinite(radii).all()
+        or (radii <= 0).any()
+    ):
+        raise ValueError("Invalid strand archive")
+    if matrix is not None:
+        transform = np.asarray(matrix, dtype=float)
+        if transform.shape != (4, 4) or not np.allclose(transform[3], [0, 0, 0, 1]):
+            raise ValueError("Expected affine 4x4 transform")
+        axes = transform[:3, :3]
+        scale = np.linalg.norm(axes[0])
+        if not scale or not np.allclose(axes.T @ axes / scale**2, np.eye(3), atol=1e-6):
+            raise ValueError("Fiber radii require uniform scale")
+        points = points @ axes.T + transform[:3, 3]
+        radii = radii * scale
+    hair = bpy.data.hair_curves.new("Photo strands")
+    hair.add_curves(np.diff(offsets).tolist())
+    hair.set_types(type="POLY")
+    hair.position_data.foreach_set("vector", np.asarray(points, "f4").ravel())
+    radius = hair.attributes.new("radius", "FLOAT", "POINT")
+    radius.data.foreach_set("value", np.asarray(radii, "f4").ravel())
+    pigment = hair.attributes.new("hair_color", "FLOAT_COLOR", "CURVE")
+    rgba = np.column_stack((colors, np.ones(len(colors), "f4")))
+    pigment.data.foreach_set("color", np.asarray(rgba, "f4").ravel())
+    # Persist the actual binding alongside the editable geometry. Guide
+    # identity and triangle numbers must survive reopening without Python.
+    with np.load(path, allow_pickle=False) as data:
+        for name, kind, size, prop in (
+            ("host", "INT", 1, "value"),
+            ("bary", "FLOAT_VECTOR", 3, "vector"),
+            ("root_uv", "FLOAT2", 2, "vector"),
+            ("udim", "INT", 1, "value"),
+            ("parent", "INT", 1, "value"),
+            ("fiber_index", "INT", 1, "value"),
+        ):
+            if name not in data:
+                continue
+            values = data[name]
+            shape = (len(colors),) if size == 1 else (len(colors), size)
+            if values.shape != shape or not np.isfinite(values).all():
+                raise ValueError(f"Invalid {name} binding")
+            if kind == "INT" and (
+                values.dtype.kind not in "iu"
+                or values.min() < 0
+                or values.max() > np.iinfo("i4").max
+            ):
+                raise ValueError(f"Invalid {name} index")
+            layer = hair.attributes.new("gnm_" + name, kind, "CURVE")
+            layer.data.foreach_set(
+                prop, np.asarray(values, "i4" if size == 1 else "f4").ravel()
+            )
+    obj = bpy.data.objects.new(hair.name, hair)
+    bpy.context.scene.collection.objects.link(obj)
+    if material is not None:
+        hair.materials.append(material)
+    return obj
+
+
+def export_alembic(path):
+    """Round-trip a standalone cache in a disposable Blender worker scene."""
+    from pathlib import Path
+
+    import bpy
+
+    path = Path(path)
+    matrix = np.array(
+        [[0.001, 0, 0, 0], [0, 0, 0.001, 0], [0, -0.001, 0, 0], [0, 0, 0, 1]]
+    )
+    if bpy.context.scene.objects:
+        raise RuntimeError("Use an empty isolated Blender scene for Alembic export")
+    obj = add_curves(path, matrix)
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    abc = str(path.with_suffix(".abc"))
+    bpy.ops.wm.alembic_export(filepath=abc, start=1, end=1, selected=True)
+    bpy.data.objects.remove(obj, do_unlink=True)
+    bpy.ops.wm.alembic_import(filepath=abc)
+    hair = bpy.context.scene.objects[0].data
+    with np.load(path) as source:
+        points, radii = source["points"], source["radii"]
+        if len(hair.curves) != len(source["host"]) or len(hair.points) != len(points):
+            raise ValueError("Alembic topology changed")
+        offsets = np.empty(len(hair.curves) + 1, "i4")
+        hair.curve_offset_data.foreach_get("value", offsets)
+        if not np.array_equal(offsets, source["offsets"]):
+            raise ValueError("Alembic chain connectivity changed")
+    p = np.empty_like(points)
+    r = np.empty_like(radii)
+    hair.position_data.foreach_get("vector", p.ravel())
+    hair.attributes["radius"].data.foreach_get("value", r)
+    delta = np.abs(points @ matrix[:3, :3].T - p).max()
+    dr = np.abs(radii * 0.001 - r).max()
+    if not delta < 1e-7 or not dr < 1e-9:
+        raise ValueError("Alembic points or radii changed")
+    return {
+        "curves": len(hair.curves),
+        "points": len(points),
+        "position_error_m": float(delta),
+        "radius_error_m": float(dr),
+    }
+
+
+def reviewed_material():
+    """Read linear per-fiber reflectance without projecting baked hair lighting."""
+    import bpy
+
+    material = bpy.data.materials.new("Fiber reflectance")
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    nodes.clear()
+    output = nodes.new("ShaderNodeOutputMaterial")
+    hair = nodes.new("ShaderNodeBsdfHairPrincipled")
+    hair.model = "CHIANG"
+    hair.inputs["Offset"].default_value = np.deg2rad(3)
+    material.node_tree.links.new(hair.outputs[0], output.inputs["Surface"])
+    material.name = "Measured-flow hair"
+    tree = material.node_tree
+    shader = next(
+        node for node in tree.nodes if node.bl_idname == "ShaderNodeBsdfHairPrincipled"
+    )
+    shader.parametrization = "COLOR"
+    shader.inputs["Roughness"].default_value = 0.275
+    shader.inputs["Radial Roughness"].default_value = 0.315
+    shader.inputs["Random Roughness"].default_value = 0.19
+    shader.inputs["IOR"].default_value = 1.55
+    attr = tree.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "hair_color"
+    tree.links.new(attr.outputs["Color"], shader.inputs["Color"])
+    return material
+
+
+def dark_wave_material():
+    """Dark wavy hair with a broad, subdued cuticle reflection."""
+    material = reviewed_material()
+    material.name = "Dark wave hair"
+    tree = material.node_tree
+    shader = next(
+        node for node in tree.nodes if node.bl_idname == "ShaderNodeBsdfHairPrincipled"
+    )
+    shader.inputs["IOR"].default_value = 1.431
+    shader.inputs["Roughness"].default_value = 0.196
+    shader.inputs["Radial Roughness"].default_value = 0.245
+    shader.inputs["Random Roughness"].default_value = 0.103
+    color = shader.inputs["Color"]
+    tint = tree.nodes.new("ShaderNodeVectorMath")
+    tint.operation = "MULTIPLY"
+    tint.inputs[1].default_value = (0.295, 0.234, 0.171)
+    tree.links.new(color.links[0].from_socket, tint.inputs[0])
+    tree.links.new(tint.outputs[0], color)
+    return material
+
+
+def _check(condition, description):
+    if not condition:
+        raise ValueError(description)
+
+
+def _positions(data):
+    v = np.empty((len(data), 3), "f4")
+    data.foreach_get("vector", v.ravel())
+    return v
+
+
+def _curves(curves, source, matrix):
+    with np.load(source, allow_pickle=False) as a:
+        coords = _positions(curves.position_data)
+        _check(len(curves.curves) == len(a["offsets"]) - 1, "Strand count changed")
+        sizes = np.empty(len(curves.curves) + 1, "i4")
+        curves.curve_offset_data.foreach_get("value", sizes)
+        _check(np.array_equal(sizes, a["offsets"]), "Curve connectivity changed")
+        radii = np.empty(len(coords), "f4")
+        curves.attributes["radius"].data.foreach_get("value", radii)
+        colors = np.empty((len(curves.curves), 4), "f4")
+        curves.attributes["hair_color"].data.foreach_get("color", colors.ravel())
+        expected = a["points"] @ matrix[:3, :3].T + matrix[:3, 3]
+        err = np.linalg.norm(coords - expected, axis=1)
+        dr = abs(radii - a["radii"] * 0.001).max()
+        dc = abs(colors[:, :3] - a["colors"]).max()
+        bindings = []
+        for key in ("host", "bary", "root_uv", "udim", "parent", "fiber_index"):
+            if key not in a:
+                continue
+            attr = curves.attributes["gnm_" + key]
+            original = a[key]
+            _check(
+                attr.domain == "CURVE" and len(attr.data) == len(original),
+                "Changed curve bindings",
+            )
+            scalar = original.ndim == 1
+            value = np.empty(original.shape, "i4" if scalar else "f4")
+            attr.data.foreach_get("value" if scalar else "vector", value.ravel())
+            _check(
+                np.array_equal(value, original.astype(value.dtype)), f"Rebound {key}"
+            )
+            bindings.append(key)
+    _check(
+        err.max() < 1e-7 and dr < 1e-9 and dc < 1e-5,
+        "Strands differ from audited archive",
+    )
+    return {
+        "count": len(colors),
+        "bindings": bindings,
+        "points": len(coords),
+        "max_mm": float(1000 * err.max()),
+        "radius_error_mm": float(1000 * dr),
+        "color_error": float(dc),
+    }
+
+
+def export_pair(folder, *, legacy=False):
+    """Export both curve sets with a reopen audit in a fresh worker process."""
+    import json
+
+    import bpy
+
+    if not bpy.app.background:
+        raise RuntimeError("Use a disposable background Blender for the pair export")
+    paths = [folder / "guides.npz", folder / "groom.npz"]
+    target = folder / "curves.blend"
+    if any(
+        p.exists()
+        for p in [
+            target,
+            folder / "alembic.json",
+            *(p.with_suffix(".abc") for p in paths),
+        ]
+    ):
+        raise FileExistsError("Choose a fresh curve export directory")
+    with (
+        np.load(paths[0], allow_pickle=False) as guides,
+        np.load(paths[1], allow_pickle=False) as groom,
+    ):
+        parents, selected = groom["parent"], guides["fiber_index"]
+        if (
+            parents.dtype.kind not in "iu"
+            or selected.dtype.kind not in "iu"
+            or parents.min() < 0
+            or parents.max() >= len(selected)
+            or selected.min() < 0
+            or selected.max() >= len(parents)
+            or not np.array_equal(parents[selected], np.arange(len(selected)))
+        ):
+            raise ValueError("Invalid render to guide binding")
+    reports = {}
+    for path in paths:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        reports[path.stem] = export_alembic(path)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    matrix = np.array(
+        [[0.001, 0, 0, 0], [0, 0, 0.001, 0], [0, -0.001, 0, 0], [0, 0, 0, 1]]
+    )
+    material = dark_wave_material() if legacy else reviewed_material()
+    for path in paths:
+        obj = add_curves(path, matrix, material)
+        obj.name = path.stem
+        obj.hide_render = obj.hide_viewport = path.stem == "guides"
+    bpy.ops.wm.save_as_mainfile(filepath=str(target), compress=True)
+    bpy.ops.wm.open_mainfile(filepath=str(target))
+    for path in paths:
+        reports[path.stem]["blend"] = _curves(
+            bpy.data.objects[path.stem].data, path, matrix
+        )
+    (folder / "alembic.json").write_text(
+        json.dumps(reports, indent=2, allow_nan=False), encoding="utf8"
+    )
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+
+    (folder,) = sys.argv[sys.argv.index("--") + 1 :]
+    export_pair(Path(folder).resolve())
