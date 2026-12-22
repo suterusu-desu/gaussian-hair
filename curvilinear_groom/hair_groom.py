@@ -12,6 +12,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
+from .config import GroomConfig
 from .hair_fit import Scalp, resample
 from .hair_volume import Capture, Volume, validate_views
 from .strand_binding import transport, triangle_feet, unit
@@ -93,7 +94,7 @@ def clearance_margin(probe, scalp, curves, normal, root):
 def part_axis(scalp, z, sections):
     """Break up the comb line within the measured part width."""
     axis = np.interp(z, *scalp.part.T)
-    if sections:
+    if sections and not getattr(scalp, "config", GroomConfig.classic()).cohesion:
         distance = z - scalp.part[0, 0]
         axis += 1.9 * np.sin(0.22 * distance) + 1.25 * np.sin(0.47 * distance)
     return axis
@@ -154,7 +155,7 @@ def undercoat(scalp, primary, rng, count, sections=False):
         reference = flow + 0.7 * prior
         reference[temple] = prior[temple]
         desired = unit(reference - (reference * n).sum(1, keepdims=True) * n)
-        wave = np.sin(t * 9 + phase) * 0.44
+        wave = np.sin(t * 9 + phase) * 0.44 * (1 - cfg.cohesion)
         direction = unit(0.83 * direction + 0.17 * desired)
         tangent = unit(direction + wave * np.cross(n, direction))
         base = prev + tangent * station
@@ -191,7 +192,9 @@ def part_extensions(scalp, primary, count, rng):
     bary = rng.dirichlet([2, 2, 2], count)
     roots = np.einsum("bi,bij->bj", bary, scalp.v[scalp.t[h]])
     side = np.sign(dx[h])
-    samples = primary[:, 7]
+    k = primary.shape[1]
+    end = max(4, round((k - 1) * 10 / 51))
+    samples = primary[:, round(end * 0.7)]
     direction = np.sign(samples[:, 0] - np.interp(samples[:, 2], *scalp.part.T))
     owner = np.empty(count, int)
     for sign in (-1, 1):
@@ -203,23 +206,33 @@ def part_extensions(scalp, primary, count, rng):
             raise ValueError("Both sides of the part need observed strokes")
         delta = roots[rows, None, 2] - samples[ids, 2]
         score = delta**2 + 0.15 * (roots[rows, None, 1] - samples[ids, 1]) ** 2
+        # Prefer continuing arcs to short marks that stop above the temple.
+        fall = primary[ids, -1, 1] - primary[ids, 0, 1]
+        score += (
+            scalp.config.cohesion * np.maximum(0, 0.65 * np.median(fall) - fall) ** 2
+        )
         owner[rows] = ids[np.argmin(score + rng.exponential(135, score.shape), axis=1)]
     path = primary[owner].copy()
-    u = np.linspace(0, 1, 11)[None, :, None]
-    to = path[:, 10:11]
+    u = np.linspace(0, 1, end + 1)[None, :, None]
+    to = path[:, end : end + 1]
     chord = np.linalg.norm(to - roots[:, None], axis=2, keepdims=True)
     start = roots[:, None]
     normal = scalp.normal[h, None]
     first = start + 0.46 * chord * normal
-    tangent = unit(path[:, 11:12] - path[:, 9:10])
+    tangent = unit(path[:, end + 1 : end + 2] - path[:, end - 1 : end])
     second = to - 0.36 * chord * tangent
-    path[:, :11] = (
+    path[:, : end + 1] = (
         (1 - u) ** 3 * start
         + 3 * (1 - u) ** 2 * u * first
         + 3 * (1 - u) * u**2 * second
         + u**3 * to
     )
-    path += scatter(path, rng, rng.uniform(1.2, 4, (count, 1, 1)), 0.85)
+    path += scatter(
+        path,
+        rng,
+        rng.uniform(1.2, 4, (count, 1, 1)),
+        0.85 * (1 - scalp.config.cohesion),
+    )
     path = np.array([resample(q, len(q)) for q in path])
     return path, h, bary, owner
 
@@ -269,6 +282,18 @@ def drape(scalp, primary, rng, count):
     cost += 2 * (side[:, None] * target[:, 0] < 0)
     owner = ids[np.argmin(cost + rng.exponential(0.14, cost.shape), axis=1)]
     locks = primary[owner]
+    if cfg.cohesion:
+        # Enter a real hanging trajectory at the station nearest the root.
+        # Preserve every downstream turn, including phase at the distal hook.
+        dist = np.linalg.norm(locks[:, : n // 2] - roots[:, None], axis=2)
+        start = dist.argmin(1)[:, None] / (n - 1)
+        u = np.linspace(0, 1, n)[None, :]
+        paths = sample(
+            locks, start + (1 - start) * u * rng.uniform(0.95, 1.01, (count, 1))
+        )
+        paths += scatter(paths, rng, rng.uniform(1, 7, (count, 1, 1)) * cfg.scale, 0)
+        paths = place_roots(paths, roots, scalp.normal[h], 7)
+        return np.array([resample(q, n) for q in paths]), h, bary, owner
     join = np.argmin(abs(locks[:, :, 1] - level[:, None]), axis=1).clip(2, n - 4)
     t = np.linspace(0, 1, n)[None, :]
     start = join[:, None] / (n - 1)
@@ -291,6 +316,28 @@ def drape(scalp, primary, rng, count):
     return paths, h, bary, owner
 
 
+def follow_flow(volume, paths, strength):
+    """Integrate oriented tangent residuals locally, anchored to the lifted stroke."""
+    if not strength:
+        return paths
+    delta = np.diff(paths, axis=1)
+    mid = (paths[:, 1:] + paths[:, :-1]) * 0.5
+    residual = volume.flow(mid, unit(delta))
+    # Smooth the integrated correction over a short arc, removing low-frequency
+    # drift so an uncertain deep layer cannot drag the entire tail sideways.
+    drift = np.zeros_like(paths)
+    drift[:, 1:] = np.cumsum(
+        residual * np.linalg.norm(delta, axis=2, keepdims=True), axis=1
+    )
+    drift -= gaussian_filter1d(
+        drift, max(2, paths.shape[1] * 0.06), axis=1, mode="nearest"
+    )
+    drift = gaussian_filter1d(drift, 0.85, axis=1)
+    drift[:, :2] = 0
+    drift /= np.maximum(1, np.linalg.norm(drift, axis=2, keepdims=True) / 4)
+    return paths + strength * drift
+
+
 def bundles(scalp, fit, probe, rng, count, sections=False):
     """Outer photographic guides and shorter inferred fibers under them."""
     part_count = round(count * scalp.config.part_fraction)
@@ -300,6 +347,7 @@ def bundles(scalp, fit, probe, rng, count, sections=False):
     outer = round(count * (0.54 if sections else 0.45))
     inner = round(count * 0.15)
     primary = primary_curves(fit["curves"], scalp.centers[fit["host"]])
+    cfg = scalp.config
     weight = fit["width"] ** 1.35
     idx = rng.choice(len(primary), outer, p=weight / weight.sum())
     width = fit["width"][idx, None, None]
@@ -308,7 +356,11 @@ def bundles(scalp, fit, probe, rng, count, sections=False):
         primary[idx], t * rng.uniform(0.89 if sections else 0.81, 1.05, (outer, 1))
     )
     root, host, bary = attach(scalp, p[:, 0], rng, 1.65 * width[:, 0])
-    if sections:
+    if cfg.cohesion:
+        # A parallel offset in the transported normal plane retains wave phase.
+        p += scatter(p, rng, width * rng.uniform(0.35, 2.05, (outer, 1, 1)), 0)
+        p += scatter(p, rng, width * (1 - cfg.cohesion), 1.25)
+    elif sections:
         # Each observed lock carries a few shared sub-sections. Keep much of
         # the low-frequency wave coherent across adjacent follicles.
         section = idx * 3 + rng.integers(0, 3, outer)
@@ -345,7 +397,7 @@ def bundles(scalp, fit, probe, rng, count, sections=False):
     start = index[:, None] / (primary.shape[1] - 1)
     u = start + (1 - start) * t * rng.uniform(0.68, 1.02, (inner, 1))
     q = sample(primary[guide], u)
-    q += scatter(q, rng, rng.uniform(0.4, 4, (inner, 1, 1)), 1.25)
+    q += scatter(q, rng, rng.uniform(0.4, 4, (inner, 1, 1)), 1.25 * (1 - cfg.cohesion))
     q = place_roots(q, r, scalp.normal[h], 3.5)
     p = np.concatenate([p, q])
     root = np.concatenate([root, r])
@@ -371,6 +423,10 @@ def bundles(scalp, fit, probe, rng, count, sections=False):
         bary = np.concatenate([bary, weights])
         root = np.concatenate([root, locks[:, 0]])
         owners = np.r_[owners, source]
+    if cfg.flow_strength:
+        for start in range(0, len(p), 1024):
+            sl = slice(start, start + 1024)
+            p[sl] = follow_flow(scalp.volume, p[sl], cfg.flow_strength)
     p = clearance_margin(probe, scalp, p, scalp.normal[host], root)
     return p, host, bary, owners
 
@@ -380,6 +436,23 @@ def children(scalp, p, rng, copies, sections=False):
     n = len(owner)
     t = np.linspace(0, 1, p.shape[1])[None, :]
     root, host, bary = attach(scalp, p[owner, 0], rng, 2.3)
+    cfg = getattr(scalp, "config", GroomConfig.classic())
+    if cfg.cohesion:
+        # Children inherit the field-corrected parent, without re-estimating
+        # noisy wave phase independently at every neighboring follicle.
+        result = np.empty((n, p.shape[1], 3), dtype="f4")
+        for start in range(0, n, 2048):
+            sl = slice(start, start + 2048)
+            m = len(owner[sl])
+            extent = 1 + rng.uniform(-0.065, 0.025, (m, 1)) * (1 - 0.76 * cfg.cohesion)
+            strand = sample(p[owner[sl]], t * extent)
+            spread = rng.uniform(0.35, 1.8, (m, 1, 1))
+            strand += scatter(strand, rng, spread, 0) * (
+                1 - cfg.tip_taper * t[..., None]
+            )
+            strand += scatter(strand, rng, spread * (1 - cfg.cohesion), 1.6)
+            result[sl] = place_roots(strand, root[sl], scalp.normal[host[sl]], 7)
+        return result, host, bary, owner
     # Taper sub-clumps towards textured ends. A small fraction leaves the clump.
     loose = rng.random((n, 1, 1)) < (0.028 if sections else 0.14)
     scale = rng.uniform(0.3, 1.58 if sections else 2.1, (n, 1, 1)) * (1 + loose * 2.2)
@@ -401,7 +474,7 @@ def photograph_support(capture, scalp, curves, views):
     """
     import cv2
 
-    from .hair_volume import project
+    from .hair_volume import observable, project
 
     stations = curves[:, ::2].astype("f4")
     worst = np.zeros(len(curves))
@@ -416,6 +489,7 @@ def photograph_support(capture, scalp, curves, views):
         visible = (u >= 0) & (u < frame.shape[1]) & (v >= 0) & (v < frame.shape[0])
         u = u.clip(0, frame.shape[1] - 1)
         v = v.clip(0, frame.shape[0] - 1)
+        visible &= observable(capture, W, stations)
         missing = (allowed[v, u] < 0.28) & (d < zbuffer[v, u]) & visible
         run = np.zeros(len(curves))
         for station in missing.T:
@@ -478,7 +552,8 @@ def export(
         (y < scalp.config.seam_y) & (z > scalp.part[0, 0] + 8) & (z < scalp.part[-1, 0])
     )
     extent = np.where(
-        in_part & (np.abs(offset) < (0.87 if sections else 1.55)),
+        in_part
+        & (np.abs(offset) < (min(0.87, scalp.part_width * 0.45) if sections else 1.55)),
         lengths.mean(1)[:, None],
         0,
     ).sum(1)

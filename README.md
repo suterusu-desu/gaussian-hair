@@ -73,6 +73,30 @@ Use the generated capture.json as a worked example. Paths are relative to that f
 - strokes maps a frame number string to lists of [width_mm,u0,v0,u1,v1,...] from root toward tip. Include overlapping views. A stroke needs at least three stations supported by the volume. The optional splats archive contains x (N,3), cov (N,3,3) in square millimetres, opacity (N,) in [0,1], and train listing all actual upstream training row IDs. Skip gaussians if supplying this archive. Provenance is a producer declaration.
 - kernel accepts beta or gaussian. Set steps, size, bundles, copies, sections, curls and wisps to control cost and refinement. Optional profile supplies axis_limits_mm (y, left, right), center_mm, nape_mm and crown_mm for the side-band pass. See hair_profile.compact for sign conventions. Use trusted local inputs and tools only.
 
+## Coherent locks and late refinement
+
+On the relative preset, set `style.cohesion` toward 1 to suppress independent scatter, `flow_strength` to blend in the local principal axes of elongated splats and `tip_taper` to narrow the child bundle toward its ends. All three are fractions. Set `split_probability` and `split_start` for the fraction chosen for tip breakup and the fractional station where it begins. A narrower part and an increased `part_fraction` can supply full-length locks close to a seam.
+
+Set `root_color` and `color` as linear RGB triples. The root shade transitions to the shaft over `root_fade`. `pigment_variation` scales fiber variation. `edge_brightening` and `edge_thinning` default to zero on the relative preset. In Blender use `configure_cycles`, `reviewed_material` with the gradient enabled and `shade_scalp` with a feathered `scalp_mask` on the eligible mesh.
+
+For a neck cutout, the optional top-level `bust_cut_mm` is [height, rear depth]. In front-facing views (W[2,2] > 0.2), samples at or below this height and at or behind this depth are unobserved. Side and rear cameras still constrain them. This does not add collision geometry.
+
+After finish, an optional JSON recipe drives a separate refinement pass. Install the fit extra for CPU optical screening with Numba.
+
+```sh
+python -m curvilinear_groom refine capture.json --recipe locks.json
+python -m curvilinear_groom check capture.json --refined
+python -m curvilinear_groom export capture.json --refined --blender blender
+python -m curvilinear_groom motion capture.json --refined
+```
+
+- `views` is a nonempty list of unique training camera indices. Choose views covering both sides of each edited lock.
+- Optional `stereo` entries are [training view, zero-based stroke in that view, list of partner training views, fiber budget, width in mm]. Bidirectional tracking, triangulation and reprojection checks can reject a trace.
+- Optional `arcs` entries are [zero-based fitted guide, start fraction, end fraction, fiber budget, width in mm]. An end of 1 replaces the tail. Earlier ends blend back into the original lock. Include at least three distinct guide samples.
+- Optional `underlayer` takes `guides` (fitted indices), `count` and `width_mm` for filling sparse regions using measured paths.
+
+The solver pairs opposite crossings along the part, exchanges tails with cubic bridges and fairs local hairline departures. Both strands in a pair must pass the turn and skin checks. Stereo, arc and underlayer proposals retain the seated edge. Optical screening tests whole candidate families after geometry rejection. It uses skin depth and transmission exp(−coverage), requiring increased hair support and no increase in background coverage summed across views. Inspect per-view changes in `refined/screen.json` and the full neutral check in `refined/check.json`. The unrefined archive remains available. Always start in a fresh directory if input assets change.
+
 ## Python and output
 
 ```python

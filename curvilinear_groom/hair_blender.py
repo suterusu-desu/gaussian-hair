@@ -49,6 +49,23 @@ def add_curves(path, matrix=None, material=None):
     # Persist the actual binding alongside the editable geometry. Guide
     # identity and triangle numbers must survive reopening without Python.
     with np.load(path, allow_pickle=False) as data:
+        if "root_colors" in data:
+            roots = data["root_colors"]
+            fade = data["root_fade"]
+            if (
+                roots.shape != colors.shape
+                or fade.shape != (len(colors),)
+                or not ((roots >= 0) & (roots <= 1)).all()
+                or not ((fade > 0) & (fade <= 1)).all()
+            ):
+                raise ValueError("Invalid root pigment")
+            attr = hair.attributes.new("hair_root", "FLOAT_COLOR", "CURVE")
+            attr.data.foreach_set(
+                "color",
+                np.column_stack([roots, np.ones(len(roots))]).astype("f4").ravel(),
+            )
+            attr = hair.attributes.new("hair_fade", "FLOAT", "CURVE")
+            attr.data.foreach_set("value", fade.astype("f4"))
         for name, kind, size, prop in (
             ("host", "INT", 1, "value"),
             ("bary", "FLOAT_VECTOR", 3, "vector"),
@@ -124,7 +141,36 @@ def export_alembic(path):
     }
 
 
-def reviewed_material():
+def scalp_mask(triangles, eligible, density):
+    """Per-corner shading. Preserve excluded faces even at a shared vertex."""
+    result = np.zeros(triangles.shape, "f4")
+    result[eligible] = np.clip(density[triangles[eligible]] * 1.8, 0, 1)
+    return result
+
+
+def shade_scalp(mesh, material, mask, pigment):
+    """Blend clay toward root reflectance only inside the marked scalp domain."""
+    if mask.size != len(mesh.loops) or not ((mask >= 0) & (mask <= 1)).all():
+        raise ValueError("Incompatible scalp mask")
+    attr = mesh.attributes.new("root_coverage", "FLOAT", "CORNER")
+    attr.data.foreach_set("value", np.asarray(mask, "f4").ravel())
+    tree = material.node_tree
+    shader = next(n for n in tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled")
+    source = tree.nodes.new("ShaderNodeAttribute")
+    source.attribute_name = "root_coverage"
+    mix = tree.nodes.new("ShaderNodeMixRGB")
+    mix.inputs[1].default_value = shader.inputs["Base Color"].default_value
+    mix.inputs[2].default_value = (*pigment, 1)
+    tree.links.new(source.outputs["Fac"], mix.inputs[0])
+    tree.links.new(mix.outputs[0], shader.inputs["Base Color"])
+
+
+def configure_cycles(scene):
+    scene.cycles.max_bounces = 7
+    scene.cycles.transparent_max_bounces = 12
+
+
+def reviewed_material(gradient=False):
     """Read linear per-fiber reflectance without projecting baked hair lighting."""
     import bpy
 
@@ -149,7 +195,29 @@ def reviewed_material():
     shader.inputs["IOR"].default_value = 1.55
     attr = tree.nodes.new("ShaderNodeAttribute")
     attr.attribute_name = "hair_color"
-    tree.links.new(attr.outputs["Color"], shader.inputs["Color"])
+    color = attr.outputs["Color"]
+    if gradient:
+        # Intercept is normalized distance along each curve. The pigment is
+        # already in linear reflectance, so no second tint multiplier is needed.
+        shader.inputs["IOR"].default_value = 1.431
+        shader.inputs["Roughness"].default_value = 0.215
+        shader.inputs["Radial Roughness"].default_value = 0.26
+        shader.inputs["Random Roughness"].default_value = 0.12
+        root = tree.nodes.new("ShaderNodeAttribute")
+        root.attribute_name = "hair_root"
+        fade = tree.nodes.new("ShaderNodeAttribute")
+        fade.attribute_name = "hair_fade"
+        info = tree.nodes.new("ShaderNodeHairInfo")
+        ramp = tree.nodes.new("ShaderNodeMapRange")
+        ramp.interpolation_type = "SMOOTHSTEP"
+        tree.links.new(info.outputs["Intercept"], ramp.inputs["Value"])
+        tree.links.new(fade.outputs["Fac"], ramp.inputs["From Max"])
+        mix = tree.nodes.new("ShaderNodeMixRGB")
+        tree.links.new(ramp.outputs[0], mix.inputs[0])
+        tree.links.new(root.outputs["Color"], mix.inputs[1])
+        tree.links.new(color, mix.inputs[2])
+        color = mix.outputs[0]
+    tree.links.new(color, shader.inputs["Color"])
     return material
 
 
@@ -200,6 +268,15 @@ def _curves(curves, source, matrix):
         err = np.linalg.norm(coords - expected, axis=1)
         dr = abs(radii - a["radii"] * 0.001).max()
         dc = abs(colors[:, :3] - a["colors"]).max()
+        if "root_colors" in a:
+            curves.attributes["hair_root"].data.foreach_get("color", colors.ravel())
+            fade = np.empty(len(colors), "f4")
+            curves.attributes["hair_fade"].data.foreach_get("value", fade)
+            dc = max(
+                dc,
+                abs(colors[:, :3] - a["root_colors"]).max(),
+                abs(fade - a["root_fade"]).max(),
+            )
         bindings = []
         for key in ("host", "bary", "root_uv", "udim", "parent", "fiber_index"):
             if key not in a:
@@ -273,7 +350,12 @@ def export_pair(folder, *, legacy=False):
     matrix = np.array(
         [[0.001, 0, 0, 0], [0, 0, 0.001, 0], [0, -0.001, 0, 0], [0, 0, 0, 1]]
     )
-    material = dark_wave_material() if legacy else reviewed_material()
+    with np.load(paths[1]) as fibers:
+        gradient = "root_colors" in fibers
+    configure_cycles(bpy.context.scene)
+    material = (
+        dark_wave_material() if legacy and not gradient else reviewed_material(gradient)
+    )
     for path in paths:
         obj = add_curves(path, matrix, material)
         obj.name = path.stem

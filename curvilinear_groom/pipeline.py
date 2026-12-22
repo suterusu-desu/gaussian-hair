@@ -116,12 +116,12 @@ class Pipeline:
         v.save(self.root / "volume.npz")
         save(
             self.root / "split.json",
-            dict(
-                manifest=self.tag,
-                train=self.train,
-                hold=self.hold,
-                active=int((v.support > 0).sum()),
-            ),
+            {
+                "manifest": self.tag,
+                "train": self.train,
+                "hold": self.hold,
+                "active": int((v.support > 0).sum()),
+            },
         )
 
     def surface(self):
@@ -214,7 +214,7 @@ class Pipeline:
             np.zeros(len(p), bool),
             sections,
         )
-        save(self.root / "growth.json", dict(guides=guides, fibers=fibers))
+        save(self.root / "growth.json", {"guides": guides, "fibers": fibers})
 
     def finish(self):
         v, s = self.surface()
@@ -229,6 +229,7 @@ class Pipeline:
                 self.capture,
                 self.meta.get("contours", {}),
                 sections=sections,
+                cohesion=s.config.cohesion,
             )
         if "profile" in self.meta:
             from .hair_profile import compact
@@ -260,9 +261,10 @@ class Pipeline:
         release(s, probe, candidate, {"neutral": s.v * 0.001}, self.root, stats)
         self.check()
 
-    def check(self):
+    def check(self, folder=None):
         _, s = self.surface()
-        path = self.root / "groom.npz"
+        folder = folder or self.root
+        path = folder / "groom.npz"
         d = load(path)
         p, _ = bound_curves(d, s.v, s.t)
         if (
@@ -284,12 +286,13 @@ class Pipeline:
             strands=len(p), segments=len(p) * (p.shape[1] - 1), seat_returns=0
         )
         print(result)
-        save(self.root / "check.json", result)
+        save(folder / "check.json", result)
 
-    def export(self, blender=None):
-        self.check()
-        folder = self.root / "export"
-        controls(self.root / "groom.npz", folder, self.meta.get("control_mm", 24))
+    def export(self, blender=None, source=None):
+        source = source or self.root
+        self.check(source)
+        folder = source / "export"
+        controls(source / "groom.npz", folder, self.meta.get("control_mm", 24))
         fibers = load(folder / "groom.npz")
         ids = np.repeat(fibers["parent"][:, None], 3, axis=1)
         fibers.update(
@@ -310,13 +313,14 @@ class Pipeline:
         if blender:
             native(folder, blender)
 
-    def motion(self):
+    def motion(self, source=None):
+        source = source or self.root
         v, t = self.mesh["vertices"], self.mesh["triangles"]
         a = 0.22
         R = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
         center = v.mean(0)
         poses = [v, (v - center) @ R.T + center, v]
-        guides = load(self.root / "export/guides.npz")
+        guides = load(source / "export/guides.npz")
         stats = [witness(guides, t, poses, hz) for hz in (30, 60)]
         if (
             max(
@@ -326,4 +330,4 @@ class Pipeline:
             > 1e-4
         ):
             raise ValueError("Root transport drift")
-        save(self.root / "motion.json", stats)
+        save(source / "motion.json", stats)

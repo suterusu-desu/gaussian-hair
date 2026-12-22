@@ -1,0 +1,309 @@
+"""Registered strand editing. All distances are in the input head's millimetres."""
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+from scipy.ndimage import gaussian_filter1d
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
+
+from .hair_groom import strand_shape
+from .strand_binding import unit
+from .strand_clearance import check
+
+
+def ease(x):
+    t = np.clip(x, 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def bridge(src, dst, stop, departure=None):
+    """Hermite handoff with the exact incoming and outgoing discrete derivatives."""
+    q = dst.copy()
+    q[:, :2] = src[:, :2]
+    a, b = src[:, 1:2], dst[:, stop : stop + 1]
+    d = src[:, 1] - src[:, 0] if departure is None else departure
+    e = dst[:, stop + 1] - dst[:, stop]
+    u = np.linspace(0, 1, stop)[None, :, None]
+    q[:, 1 : stop + 1] = (
+        a
+        + (b - a) * ease(u)
+        + (stop - 1) * u * (1 - u) * ((1 - u) * d[:, None] - u * e[:, None])
+    )
+    return q
+
+
+def qualified(s, probe, data, idx, q, early=0):
+    if not len(idx):
+        return np.zeros(0, bool)
+    if not np.array_equal(data["points"][idx, :2], q[:, :2]):
+        raise ValueError("Changed follicle or seated edge")
+    _, bad = strand_shape(q)
+    if early:
+        d = unit(np.diff(q[:, : early + 2], axis=1))
+        cos = (d[:, 1:] * d[:, :-1]).sum(2)
+        bad |= (cos[:, 0] < 0.35) | (cos[:, 1:].min(1) < 0.65)
+    v = s.v * 0.001
+    r = data["radii"][idx] * 0.001
+    hit, _ = check(probe, q * 0.001, r, data["host"][idx], v, s.t)
+    shaft = probe.query(v, s.t, q[:, 1:] * 0.001, r[:, 1:], seated=False)
+    return ~(bad | hit.any(1) | shaft.any(1))
+
+
+def part_pairs(points, radius, part, top, width, scale):
+    """Pair opposing departures by depth, height, caliber and early direction."""
+    k = points.shape[1]
+    j = max(3, round(k * 0.22))
+    a = points[:, : j + 2]
+    x, y, z = a.transpose(2, 0, 1)
+    dx = x - np.interp(z, *part.T)
+    side = np.sign(dx[:, 0])
+    end = dx[:, j - 2 : j + 2].mean(1)
+    crossing = (
+        (side * end < -width)
+        & (abs(dx[:, 0]) < 12 * scale)
+        & (y[:, 0] < top)
+        & (z[:, 0] >= part[0, 0])
+        & (z[:, 0] <= part[-1, 0])
+    )
+    feat = np.column_stack(
+        [
+            z[:, 0],
+            0.5 * y[:, 0],
+            0.35 * abs(dx[:, 1]),
+            0.35 * z[:, j // 2],
+            0.25 * y[:, j // 2],
+            radius * 100,
+        ]
+    )
+    # Bound assignment memory by solving local depth neighborhoods.
+    region = np.floor((z[:, 0] - part[0, 0]) / (20 * scale))
+    matches = []
+    for block in np.unique(region[crossing]):
+        loc = crossing & (region == block)
+        left = np.flatnonzero(loc & (side < 0))
+        right = np.flatnonzero(loc & (side > 0))
+        if not len(left) or not len(right):
+            continue
+        cost = cdist(feat[left], feat[right])
+        row, col = linear_sum_assignment(np.minimum(cost, 9 * scale))
+        keep = cost[row, col] < 8 * scale
+        matches.extend(zip(left[row[keep]], right[col[keep]]))
+    return np.asarray(matches, dtype=int).reshape(-1, 2)
+
+
+def part(s, probe, data):
+    p = data["points"]
+    cfg = s.config
+    x, y, z = p[:, 0].T
+    crown = (
+        (y < cfg.tuft_y)
+        & (abs(x - np.interp(z, *s.part.T)) < 12 * cfg.scale)
+        & ~data["wisp"]
+    )
+    pool = np.flatnonzero(crown)
+    pairs = pool[
+        part_pairs(
+            p[pool], data["radii"][pool, 0], s.part, cfg.tuft_y, s.part_width, cfg.scale
+        )
+    ]
+    stop = max(5, round(0.21 * p.shape[1]))
+    idx = pairs.ravel()
+    q = bridge(p[idx], p[pairs[:, ::-1].ravel()], stop)
+    # Fair the interior of the bridge only, keeping both endpoint tangents.
+    for _ in range(5):
+        q[:, 3 : stop - 1] = 0.5 * q[:, 3 : stop - 1] + 0.25 * (
+            q[:, 2 : stop - 2] + q[:, 4:stop]
+        )
+    valid = qualified(s, probe, data, idx, q, stop).reshape(-1, 2).all(1)
+    used = pairs[valid].ravel()
+    p[used] = q[np.repeat(valid, 2)]
+    for key in ("parent", "contour"):
+        data[key][used] = data[key][pairs[valid, ::-1].ravel()]
+    return pairs[valid], {"requested": len(pairs), "accepted": int(valid.sum())}
+
+
+def frontal(s, probe, data, rng):
+    """Vary local exit directions in a surface frame and fair exposed loops."""
+    p = data["points"]
+    cfg = s.config
+    x, y, z = p[:, 0].T
+    line = np.interp(z, *s.boundary.T) - y
+    seam = abs(x - np.interp(z, *s.part.T))
+    edge = ((abs(line) < 12 * cfg.scale) & (z < cfg.front_z)) | (
+        (seam < 3 * s.part_width)
+        & (y < cfg.tuft_y)
+        & (z >= s.part[0, 0])
+        & (z <= s.part[-1, 0])
+    )
+    idx = np.flatnonzero(edge)
+    a = p[idx]
+    k = max(5, round(0.13 * p.shape[1]))
+    n = s.normal[data["host"][idx]]
+    tangent = unit(a[:, k] - a[:, 1])
+    lateral = unit(np.cross(n, tangent))
+    vect = unit(
+        tangent
+        + n * rng.uniform(0.25, 0.6, (len(a), 1))
+        + lateral * rng.normal(0, 0.23, (len(a), 1))
+    )
+    stride = np.linalg.norm(a[:, k] - a[:, 1], axis=1, keepdims=True) / (k - 1)
+    q = bridge(a, a, k, vect * stride)
+    marked = (data["contour"][idx] >= 0) | data["wisp"][idx]
+    u = np.linspace(0, 1, p.shape[1])
+    fade = ease((u - 0.1) / 0.15) * ease((0.98 - u) / 0.15)
+    q[marked] += (gaussian_filter1d(a[marked], 1.25, axis=1) - a[marked]) * fade[
+        None, :, None
+    ]
+    good = qualified(s, probe, data, idx, q, k)
+    p[idx[good]] = q[good]
+    return {
+        "requested": len(idx),
+        "accepted": int(good.sum()),
+        "faired": int((marked & good).sum()),
+    }
+
+
+def extend_underlayer(s, points, available, fit, settings, rng):
+    """Continue concealed short fibers through the measured long-hair layer.
+
+    Sort competing rows laterally to avoid crossed bundles. Preserve the
+    incoming tangent, use a fitted distal path and spread in the cross-section
+    of the layer. Each sublock is an independent optical screening unit.
+    """
+    import math
+
+    from .hair_fit import resample
+
+    indices = np.asarray(settings["guides"])
+    if (
+        indices.ndim != 1
+        or indices.dtype.kind not in "iu"
+        or (indices < 0).any()
+        or (indices >= len(fit)).any()
+    ):
+        raise ValueError("Expected valid underlayer guide indices")
+    guides = fit[indices]
+    count = int(settings["count"])
+    width = float(settings["width_mm"])
+    if count < 1 or not 0 < width or not np.isfinite(width) or not len(guides):
+        raise ValueError("Expected measured guide indices, width and positive budget")
+    scale = s.config.scale
+    x, y, z = points[:, 0].T
+    short = (points[:, -1, 1] - y) < 0.42 * np.median(
+        guides[:, -1, 1] - guides[:, 0, 1]
+    )
+    rear = (z > s.config.center_z) & (y > s.config.tuft_y)
+    ids = np.flatnonzero(short & rear & available)
+    # Prefer outward nape departures. Keep enough short hair at the scalp.
+    axis = unit(points[ids, 4] - points[ids, 0])
+    score = z[ids] + scale * (25 * axis[:, 2] + rng.normal(0, 18, len(ids)))
+    ids = ids[np.argsort(-score)[:count]]
+    ids = ids[np.argsort(x[ids] + rng.normal(0, 5 * scale, len(ids)))]
+    guides = guides[np.argsort(guides[:, len(guides[0]) // 2, 0])]
+    k = points.shape[1]
+    family = 0
+    for guide, rows in zip(guides, np.array_split(ids, len(guides)), strict=True):
+        arc, _ = spline(guide)
+        for group in np.array_split(rows, max(1, math.ceil(len(rows) / 200))):
+            if not len(group):
+                continue
+            original = points[group]
+            level = np.median(original[:, 1, 1]) + 50 * scale
+            start = np.argmin(abs(guide[:, 1] - level)) / (len(guide) - 1)
+            start = np.clip(start, 0.20, 0.62)
+            # Keep the actual measured turns. Vary only the offset and
+            # length of each sublock, tapering the offset toward the tip.
+            end = rng.uniform(0.945, 1.025)
+            ti = np.linspace(start, end, k)
+            shape = arc(ti)
+            shift = np.array([rng.normal(0, width), 0.0, -rng.uniform(0, width * 2.5)])
+            shift = shift + rng.normal(0, 0.4 * width, (len(group), 3))
+            leading = np.linalg.norm(shape[0] + shift - original[:, 1], axis=1)
+            remaining = np.linalg.norm(np.diff(shape, axis=0), axis=1).sum()
+            stop = np.clip(
+                round(k * np.median(leading) / (np.median(leading) + remaining)),
+                5,
+                k // 2,
+            )
+            dest = original.copy()
+            u = np.linspace(0, 1, k - stop)
+            dest[:, stop:] = arc(start + (end - start) * u)[None] + shift[:, None] * (
+                1 - 0.12 * u[:, None]
+            )
+            stride = (leading + remaining) / (k - 1)
+            initial = unit(original[:, 3] - original[:, 0])
+            q = bridge(original, dest, stop, initial * stride[:, None])
+            q[:, 2:] = gaussian_filter1d(q, 0.9, axis=1, mode="nearest")[:, 2:]
+            for j in range(len(group)):
+                q[j, 1:] = resample(q[j, 1:], k - 1)
+            yield family, group, q
+            family += 1
+
+
+def spline(points):
+    d = np.r_[0, np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()]
+    keep = np.r_[True, np.diff(d) > 1e-6]
+    if keep.sum() < 3:
+        raise ValueError("Degenerate traced arc")
+    return CubicSpline(d[keep] / d[-1], points[keep], bc_type="natural"), d[-1]
+
+
+def sculpt_arc(points, eligible, arc, count, width, rng, tail=True, scale=1.0):
+    """Match measured mid-shaft or terminal arcs, retaining coherent sublocks."""
+    curve, length = spline(arc)
+    tangent = unit(curve(0.1) - curve(0))
+    n, k = points.shape[:2]
+    cost = np.full(n, np.inf)
+    starts = np.zeros(n, int)
+    ends = np.zeros(n, int)
+    for start in range(3, k - 7, max(1, k // 30)):
+        delta = points[:, start] - arc[0]
+        ids = np.flatnonzero(eligible & ((delta**2).sum(1) < (24 * scale) ** 2))
+        if not len(ids):
+            continue
+        # Score lengths only for near starts, before assigning any fibers.
+        row = points[ids, start:]
+        align = unit(row[:, 2] - row[:, 0]) @ tangent
+        final = np.linalg.norm(row - arc[-1], axis=2)
+        last = (
+            np.full(len(ids), row.shape[1] - 1) if tail else final[:, 6:].argmin(1) + 6
+        )
+        r = np.arange(len(ids))
+        remain = np.linalg.norm(np.diff(row, axis=1), axis=2).cumsum(1)[r, last - 1]
+        score = (
+            np.linalg.norm(delta[ids], axis=1)
+            + 5 * scale * (1 - align)
+            + (0.32 if tail else 0.62) * final[r, last]
+            + 0.37 * abs(remain - length)
+        )
+        win = (score < cost[ids]) & (score < 41 * scale) & (align > -0.2)
+        selected = ids[win]
+        starts[selected] = start
+        ends[selected] = start + last[win]
+        cost[selected] = score[win]
+    take = np.argsort(cost)[:count]
+    take = take[np.isfinite(cost[take])]
+    q = points[take].copy()
+    # Subgroups share a small arc-length offset. Retain cross-section from
+    # the original locks, with no periodic displacement or invented waves.
+    groups = max(1, round(np.sqrt(len(take))))
+    phase = rng.uniform(-0.025, 0.025, groups)
+    offset = rng.normal(0, width * 0.46, (groups, 3))
+    for i, idx in enumerate(take):
+        start, end = starts[idx], ends[idx]
+        t = np.linspace(0, 1, end - start + 1)
+        w = ease(t / 0.24)
+        if not tail:
+            w *= ease((1 - t) / 0.24)
+        family = i % groups
+        target = curve(t + phase[family] * t * (1 if tail else 1 - t))
+        residual = q[i, start : end + 1] - curve(t)
+        residual *= np.minimum(
+            1, width / np.maximum(np.linalg.norm(residual, axis=1, keepdims=True), 1e-6)
+        )
+        target += offset[family] + 0.48 * residual
+        segment = q[i, start : end + 1]
+        segment += w[:, None] * (
+            gaussian_filter1d(target, 0.7, axis=0, mode="nearest") - segment
+        )
+    return take, q

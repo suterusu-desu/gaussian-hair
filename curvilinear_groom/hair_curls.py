@@ -9,7 +9,7 @@ from .hair_groom import sample, scatter
 from .hair_volume import project
 
 
-def _trace_tail(points, W, K, path, start, rng, sections=False):
+def _trace_tail(points, W, K, path, start, rng, sections=False, cohesion=0):
     """Replace the projected tail. Preserve depth from the fitted 3D bundle.
 
     Occluded starts and depth retain the multi-view reconstruction. The
@@ -27,10 +27,12 @@ def _trace_tail(points, W, K, path, start, rng, sections=False):
     )
     target = (rays * z[:, :, None] - W[:3, 3]) @ W[:3, :3]
     spread = rng.uniform(0.6, 3.7, (n, 1, 1)) * (1 - (0.65 if sections else 0.22) * t)
-    target += scatter(target, rng, spread, 0.45)
+    target += scatter(target, rng, spread, 0.45 * (1 - cohesion))
+    spread *= 1 - cohesion
     target += scatter(target, rng, spread * (0.21 if sections else 0.34), 2.45)
     limits = (0.83, 1.05) if sections else (0.68, 1.10)
-    target = sample(target, t[:, :, 0] * rng.uniform(*limits, (n, 1)))
+    extent = rng.uniform(*limits, (n, 1))
+    target = sample(target, t[:, :, 0] * (1 + (extent - 1) * (1 - cohesion)))
     alpha = np.minimum(t * 3.3, 1)
     alpha = alpha**2 * (3 - 2 * alpha)
     p = points.copy()
@@ -38,7 +40,9 @@ def _trace_tail(points, W, K, path, start, rng, sections=False):
     return np.array([resample(a, k) for a in p])
 
 
-def contour_pass(candidate, guides, capture, annotations, rng, sections=False):
+def contour_pass(
+    candidate, guides, capture, annotations, rng, sections=False, cohesion=0
+):
     """Allocate existing fibers once across marked opening and silhouette arcs."""
     p = candidate["points"]
     n, k = p.shape[:2]
@@ -62,7 +66,7 @@ def contour_pass(candidate, guides, capture, annotations, rng, sections=False):
                 discrepancy.mean(1) + discrepancy[:, 0] + 0.55 * (z.mean(1) - W[2, 3])
             )
             take = ids[np.argsort(score)[: min(int(budget), len(ids))]]
-            q = _trace_tail(p[take], W, K, path, start, rng, sections)
+            q = _trace_tail(p[take], W, K, path, start, rng, sections, cohesion)
             # Disallow implausible stretches or projective jumps.
             distance = np.linalg.norm(q - p[take], axis=2)
             good = np.all(distance < 52, axis=1)
@@ -75,11 +79,22 @@ def contour_pass(candidate, guides, capture, annotations, rng, sections=False):
     return labels
 
 
-def breakup(candidate, guides, volume, capture, annotations, seed=317, sections=False):
+def breakup(
+    candidate,
+    guides,
+    volume,
+    capture,
+    annotations,
+    seed=317,
+    sections=False,
+    cohesion=0,
+):
     """Apply coherent multi-scale twist and local flyaways on supported arcs."""
     rng = np.random.default_rng(seed)
     p = candidate["points"]
-    labels = contour_pass(candidate, guides, capture, annotations, rng, sections)
+    labels = contour_pass(
+        candidate, guides, capture, annotations, rng, sections, cohesion
+    )
     guide = guides["points"].reshape(len(guides["host"]), -1, 3)
     owner = candidate["parent"]
     n, k = guide.shape[:2]
@@ -97,9 +112,11 @@ def breakup(candidate, guides, volume, capture, annotations, seed=317, sections=
     wave += scatter(guide, rng, curl, 1.12) * t**2
     wave *= np.minimum(1, t * 4) ** 2
     good = labels < 0
-    p[good] += wave[owner[good]]
+    p[good] += (1 - cohesion) * wave[owner[good]]
     # Finer loose ends around the broader curls. Do not shift the first stations.
-    loose = (rng.random(len(p)) < (0.024 if sections else 0.095)) & good
+    loose = (
+        rng.random(len(p)) < (0.024 if sections else 0.095) * (1 - cohesion)
+    ) & good
     p[loose] += (
         scatter(p[loose], rng, rng.uniform(0.7, 4.4, (loose.sum(), 1, 1)), 2.4) * t**2
     )

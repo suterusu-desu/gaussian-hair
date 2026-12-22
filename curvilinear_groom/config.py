@@ -31,6 +31,16 @@ class GroomConfig:
     legacy: bool = False
     support_depth_mm: float = 30.0
     drape_fraction: float = 0.0
+    edge_brightening: float = 0.0
+    edge_thinning: float = 0.0
+    root_color: tuple[float, float, float] | None = None
+    root_fade: float = 0.36
+    pigment_variation: float = 1.0
+    cohesion: float = 0.0
+    flow_strength: float = 0.0
+    tip_taper: float = 0.63
+    split_probability: float | None = None
+    split_start: float = 0.36
 
     @classmethod
     def classic(cls):
@@ -56,6 +66,8 @@ class GroomConfig:
             43,
             0,
             True,
+            edge_brightening=0.85,
+            edge_thinning=0.36,
         )
 
     @classmethod
@@ -77,33 +89,54 @@ class GroomConfig:
         edge = np.interp(front, *np.array(bounds["height_by_z"]).T)
         top = lo[1]
         line = max(top + 25 * scale, edge)
-        data = dict(
-            top_y=line + 12 * scale,
-            temple_y=line + 33 * scale,
-            front_z=front + 0.18 * (back - front),
-            crown_z=front + 0.8 * (back - front),
-            back_stop_y=hi[1] + 66 * scale,
-            temple_stop_y=line + 93 * scale,
-            seam_y=top + 0.82 * (line - top),
-            tuft_y=line,
-            frontage_y=line + 39 * scale,
-            center_z=z,
-            center_x=x,
-            part_y=y + 38 * scale,
-            nape_y=hi[1] + 30 * scale,
-            side_y=line + 62 * scale,
-            side_x=45 * scale,
-            scale=scale,
-            supplement_y=line - scale,
-            supplement_limit=hi[1] + 10 * scale,
-            part_fraction=0.0,
-            support_depth_mm=30.0,
-            drape_fraction=0.0,
-            color=(0.12, 0.07, 0.04),
-        )
+        data = {
+            "top_y": line + 12 * scale,
+            "temple_y": line + 33 * scale,
+            "front_z": front + 0.18 * (back - front),
+            "crown_z": front + 0.8 * (back - front),
+            "back_stop_y": hi[1] + 66 * scale,
+            "temple_stop_y": line + 93 * scale,
+            "seam_y": top + 0.82 * (line - top),
+            "tuft_y": line,
+            "frontage_y": line + 39 * scale,
+            "center_z": z,
+            "center_x": x,
+            "part_y": y + 38 * scale,
+            "nape_y": hi[1] + 30 * scale,
+            "side_y": line + 62 * scale,
+            "side_x": 45 * scale,
+            "scale": scale,
+            "supplement_y": line - scale,
+            "supplement_limit": hi[1] + 10 * scale,
+            "part_fraction": 0.0,
+            "support_depth_mm": 30.0,
+            "drape_fraction": 0.0,
+            "edge_brightening": 0.0,
+            "edge_thinning": 0.0,
+            "root_color": None,
+            "root_fade": 0.36,
+            "pigment_variation": 1.0,
+            "cohesion": 0.0,
+            "flow_strength": 0.0,
+            "tip_taper": 0.63,
+            "split_probability": None,
+            "split_start": 0.36,
+            "color": (0.12, 0.07, 0.04),
+        }
         if set(style) - set(data):
             raise ValueError("Unknown style parameter")
         data.update(style)
+        root = data.pop("root_color")
+        if root is not None:
+            root = np.asarray(root, float)
+            if root.shape != (3,) or not ((root >= 0) & (root <= 1)).all():
+                raise ValueError("Expected linear root reflectance RGB")
+            root = tuple(root)
+        split = data.pop("split_probability")
+        if split is not None and not (
+            isinstance(split, (int, float)) and 0 <= split <= 1
+        ):
+            raise ValueError("Invalid split probability")
         rgb = np.asarray(data.pop("color"), float)
         if (
             rgb.shape != (3,)
@@ -118,9 +151,22 @@ class GroomConfig:
             or not 0 <= data["part_fraction"] <= 0.5
             or not 2 <= data["support_depth_mm"] <= 250
             or not 0 <= data["drape_fraction"] <= 0.9
+            or not 0 < data["root_fade"] <= 1
+            or not 0 <= data["split_start"] < 1
+            or not 0 <= data["edge_thinning"] < 1
+            or any(
+                not 0 <= data[k] <= 1
+                for k in (
+                    "edge_brightening",
+                    "flow_strength",
+                    "tip_taper",
+                    "cohesion",
+                    "pigment_variation",
+                )
+            )
         ):
             raise ValueError("Invalid style parameter")
-        return cls(**data, color=tuple(rgb))
+        return cls(**data, color=tuple(rgb), root_color=root, split_probability=split)
 
 
 def load_mesh(path, masks=None, scale=1.0):
@@ -133,7 +179,7 @@ def load_mesh(path, masks=None, scale=1.0):
         import trimesh
 
         mesh = trimesh.load(path, force="mesh", process=False, maintain_order=True)
-        data = dict(vertices=mesh.vertices, triangles=mesh.faces)
+        data = {"vertices": mesh.vertices, "triangles": mesh.faces}
         uv = getattr(mesh.visual, "uv", None)
         if uv is not None:
             data["triangle_uvs"] = uv[mesh.faces]
@@ -189,11 +235,11 @@ def hairline(points, supplied=None):
     x, _, z = (hi + lo) / 2
     depth = hi[2] - lo[2]
     width = max(0.5, (hi[0] - lo[0]) * 0.03)
-    bounds = dict(
-        height_by_z=[[lo[2], hi[1] + width], [hi[2], hi[1] + width]],
-        part_x_by_z=[[lo[2], x], [z + 0.25 * depth, x]],
-        width=width,
-    )
+    bounds = {
+        "height_by_z": [[lo[2], hi[1] + width], [hi[2], hi[1] + width]],
+        "part_x_by_z": [[lo[2], x], [z + 0.25 * depth, x]],
+        "width": width,
+    }
     bounds.update(supplied or {})
     for key in ["part_x_by_z", "height_by_z"]:
         a = np.asarray(bounds[key], float)

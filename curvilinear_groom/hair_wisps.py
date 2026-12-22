@@ -132,6 +132,64 @@ def host_margin(target, scalp, probe, margin):
     return target + shift[:, None] * normals, float(shift.max())
 
 
+def stereo_pairs(capture, strokes, requests, train):
+    """Track annotations in both directions and require measured stereo parallax."""
+    allowed = set(train)
+    marks = {"pairs": [], "fringe": [], "coherent": True}
+    report = []
+    cache = {}
+
+    def gray(i):
+        if i not in cache:
+            cache[i] = cv2.cvtColor(capture.frames[i], cv2.COLOR_RGB2GRAY)
+        return cache[i]
+
+    for a, number, others, count, width in requests:
+        if a not in allowed or not set(others) <= allowed or a in others:
+            raise ValueError("Stereo observations require distinct training cameras")
+        line = strokes[str(a)][number]
+        uv = resample(np.array(line[1:]).reshape(-1, 2), 48).astype("f4")
+        best = None
+        for b in others:
+            opts = {"winSize": (19, 19), "maxLevel": 3}
+            dst, ok, _ = cv2.calcOpticalFlowPyrLK(gray(a), gray(b), uv, None, **opts)
+            back, valid, _ = cv2.calcOpticalFlowPyrLK(
+                gray(b), gray(a), dst, None, **opts
+            )
+            err = np.linalg.norm(uv - back, axis=1)
+            ids = np.flatnonzero(ok.ravel() & valid.ravel() & (err < 1.5))
+            if len(ids) < 8:
+                continue
+            h = cv2.triangulatePoints(
+                *[capture.K[i] @ capture.W[i, :3] for i in (a, b)],
+                uv[ids].T,
+                dst[ids].T,
+            )
+            xyz = (h[:3] / np.where(abs(h[3]) > 1e-8, h[3], 1e-8)).T
+            keep = np.ones(len(ids), bool)
+            rays = []
+            for i, trace in [(a, uv), (b, dst)]:
+                screen, z = project(xyz, capture.W[i], capture.K[i])
+                keep &= (z > 0) & (np.linalg.norm(screen - trace[ids], axis=1) < 2.5)
+                rays.append(unit(xyz + capture.W[i, :3, 3] @ capture.W[i, :3, :3]))
+            keep &= np.linalg.norm(np.cross(*rays), axis=1) > 0.045
+            ids = ids[keep]
+            if len(ids) < 8 or np.ptp(ids) < 24:
+                continue
+            score = len(ids) + 0.5 * np.ptp(ids)
+            if best is None or score > best[0]:
+                best = (score, b, ids, np.column_stack([uv[ids], dst[ids]]))
+        record = {"view": a, "stroke": number, "matched": 0}
+        if best is not None:
+            _, b, ids, pairs = best
+            marks["pairs"].append([a, b, count, width, pairs])
+            record.update(
+                partner=b, matched=len(ids), span=[int(ids.min()), int(ids.max())]
+            )
+        report.append(record)
+    return marks, report
+
+
 def trace_locks(scalp, capture, marks, p, r, labels, rng, probe, margin):
     """Allocate a small number of existing follicles to each observation."""
     depths = {}
@@ -156,6 +214,63 @@ def trace_locks(scalp, capture, marks, p, r, labels, rng, probe, margin):
                 or width <= 0
             ):
                 raise ValueError("Expected positive fiber count and width")
+            if marks.get("coherent"):
+                from scipy.ndimage import gaussian_filter1d, median_filter
+
+                from .hair_sculpt import sculpt_arc
+
+                # Fit a robust centerline from the two independently observed images.
+                # Narrow baselines amplify depth jitter. Filter depth along the
+                # first camera's rays, retaining the measured image-plane wave.
+                W, K = capture.W[a], capture.K[a]
+                uv, depth = project(target, W, K)
+                ref = median_filter(depth, 7, mode="nearest")
+                depth = gaussian_filter1d(
+                    ref + np.clip(depth - ref, -4, 4), 2.25, mode="nearest"
+                )
+                rays = np.column_stack((uv, np.ones(len(uv)))) @ np.linalg.inv(K).T
+                target = (rays * depth[:, None] - W[:3, 3]) @ W[:3, :3]
+                # The very first visible sample can be far from the real root.
+                # Start the handoff on the upper shaft instead of bridging to skin.
+                target = target[max(1, len(target) // 6) :]
+                take, q = sculpt_arc(
+                    p,
+                    labels < 0,
+                    target,
+                    count,
+                    width,
+                    rng,
+                    tail=True,
+                    scale=scalp.config.scale,
+                )
+                if len(take) < count // 2:
+                    # A free tip can be hidden in one view. Lock the paired
+                    # central span and leave both ends of the fiber untouched.
+                    mid = target[2:-2]
+                    if len(mid) >= 4:
+                        more, interior = sculpt_arc(
+                            p,
+                            labels < 0,
+                            mid,
+                            count,
+                            width,
+                            rng,
+                            tail=False,
+                            scale=scalp.config.scale,
+                        )
+                        if len(more) > len(take):
+                            take, q = more, interior
+                p[take] = q
+                labels[take] = len(report)
+                report.append(
+                    {
+                        "kind": kind,
+                        "requested": count,
+                        "selected": len(take),
+                        "max_reprojection_px": error,
+                    }
+                )
+                continue
             axis = unit(target[1] - target[0])
             dist = np.linalg.norm(p[:, 5] - target[0], axis=1)
             rank = dist + 8 * (1 - unit(p[:, 9] - p[:, 3]) @ axis)
@@ -199,6 +314,8 @@ def split_ends(p, r, labels, contour, rng, config=None):
     )
     edge = (contour >= 0) | nape | side
     chance = np.where(nape | side, 0.43, np.where(edge, 0.31, 0.12))
+    if cfg.split_probability is not None:
+        chance = cfg.split_probability
     selected = long & (rng.random(len(p)) < chance) & (labels < 0)
     ids = np.flatnonzero(selected)
     t = np.linspace(0, 1, p.shape[1])[None, :, None]
@@ -206,17 +323,19 @@ def split_ends(p, r, labels, contour, rng, config=None):
         rows = ids[chunk : chunk + 3072]
         n = len(rows)
         q = p[rows].astype(float)
-        fade = np.clip((t - 0.36) / 0.64, 0, 1)
+        fade = np.clip((t - cfg.split_start) / (1 - cfg.split_start), 0, 1)
         weight = fade**2 * (3 - 2 * fade)
         extent = 1 + weight[:, :, 0] * rng.uniform(-0.092, 0.06, (n, 1))
-        q = sample(q, t[:, :, 0] * extent)
+        q = sample(q, t[:, :, 0] * (1 + (extent - 1) * (1 - cfg.cohesion * 0.8)))
         scale = rng.uniform(0.75, 3.6, (n, 1, 1)) * np.where(
             edge[rows, None, None], 1.34, 1
         )
+        scale *= 1 - 0.75 * cfg.cohesion
         q += scatter(q, rng, scale, 0.98) * weight
         q += scatter(q, rng, 0.27 * scale, 3.1) * weight
         q += scatter(q, rng, 0.12 * scale, 6.8) * weight
-        p[rows] = q
+        # Interpolation can perturb untouched samples even at integer stations.
+        p[rows] = np.where(weight > 0, q, p[rows])
         r[rows] *= 1 - weight[:, :, 0] * rng.uniform(0.12, 0.51, (n, 1))
     return selected
 

@@ -109,7 +109,7 @@ def style(scalp, archive, rng, sections=False, occupied=None):
         + u**3 * target[:, None]
     )
     p[:, :9] = curve
-    if sections:
+    if sections and not cfg.cohesion:
         # Lean across the comb line in alternating tufts, away from the skin.
         # Roots stay fixed and the correction falls away before the distal arc.
         z = (z - cfg.center_z) / cfg.scale
@@ -128,14 +128,19 @@ def style(scalp, archive, rng, sections=False, occupied=None):
     v = rng.uniform(0.18, 0.73, (n, 1, 1))
     if sections:
         v *= 0.43
-    p += scatter(p, rng, v, 4.2)
-    p += scatter(p, rng, 0.38 * v, 9.5)
+    v *= 1 - cfg.cohesion
+    chunk = 2048 if cfg.cohesion else n
+    for i in range(0, n, chunk):
+        sl = slice(i, i + chunk)
+        p[sl] += scatter(p[sl], rng, v[sl], 4.2)
+        if not cfg.cohesion:
+            p[sl] += scatter(p[sl], rng, 0.38 * v[sl], 9.5)
     p = place_roots(p, root, normal, 7.0)
     # New growth at the perimeter is finer. Taper both thickness and pigment
     # gradually while keeping the terminal taper of the original strand.
     fine = archive["wisp"][keep]
     radius = rng.lognormal(np.log(0.041), 0.215, n).clip(0.024, 0.056)
-    radius *= 1 - 0.36 * softness
+    radius *= 1 - cfg.edge_thinning * softness
     radius[fine] *= 0.73
     radii = radius[:, None] * (1 - 0.9 * t[0, :, 0] ** 4)[None, :]
     # Correlated color within clumps, with individually warmer and cooler
@@ -144,8 +149,9 @@ def style(scalp, archive, rng, sections=False, occupied=None):
     value = rng.lognormal(0, 0.21, int(owner.max()) + 1)[owner] * rng.lognormal(
         0, 0.38, n
     )
-    value *= 1 + 0.85 * softness
-    warm = rng.normal(0, 0.12, n)
+    value **= cfg.pigment_variation
+    value *= 1 + cfg.edge_brightening * softness
+    warm = rng.normal(0, 0.12 * cfg.pigment_variation, n)
     colors = (
         value[:, None]
         * cfg.color
@@ -157,7 +163,14 @@ def style(scalp, archive, rng, sections=False, occupied=None):
         "unseated": int((~keep).sum()),
         "shift_mm": np.percentile(shift, [50, 95, 100]).tolist(),
     }
+    pigment = {}
+    if cfg.root_color is not None:
+        pigment["root_colors"] = np.clip(value[:, None] * cfg.root_color, 0, 1).astype(
+            "f4"
+        )
+        pigment["root_fade"] = np.full(n, cfg.root_fade, "f4")
     return {
+        **pigment,
         "points": p.astype("f4"),
         "host": host,
         "bary": bary,

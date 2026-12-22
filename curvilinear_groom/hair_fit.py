@@ -52,6 +52,7 @@ class Scalp:
             style = {"preset": "classic"}
         bounds = hairline(points, bounds)
         self.config = GroomConfig.derive(points, bounds, style)
+        self.volume = volume
         self.part_width = bounds["width"]
         x, y, z = self.v.T
         self.boundary = np.asarray(bounds["height_by_z"])
