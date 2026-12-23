@@ -20,13 +20,14 @@ STAGES = (
     "optimize",
     "groom",
     "finish",
+    "direct",
     "drape",
     "motion",
 )
 TOOLS = {
     "inspect_capture": "Validate a job and summarize its host and calibrated split.",
     "auto_seed": "Generate guides from an existing optical volume.",
-    "run_stage": "Run the whole CPU pipeline (run) or one stage in the job directory.",
+    "run_stage": "Run the whole pipeline (run) or one stage in the job directory.",
     "check_clearance": "Recheck all physical radii and excluded seats.",
     "export_groom": "Check clearance and export bound geometry and line streams.",
     "render_plates": "Write depth-tested optical coverage beside held-out frames.",
@@ -174,7 +175,7 @@ def plates(job):
     return {"plates": output}
 
 
-def dispatch(root, name, args):
+def dispatch(root, name, args, *, device="cpu"):
     if (
         name not in TOOLS
         or not isinstance(args, dict)
@@ -184,7 +185,7 @@ def dispatch(root, name, args):
     stage = args.get("stage")
     if name == "run_stage" and stage not in STAGES:
         raise ValueError("Invalid stage")
-    job = Pipeline(manifest(root, args["job"]))
+    job = Pipeline(manifest(root, args["job"]), device=device)
     if name == "inspect_capture":
         from .config import domain
 
@@ -209,7 +210,7 @@ def dispatch(root, name, args):
     return {"completed": stage or name, "manifest": job.tag}
 
 
-def server(root):
+def server(root, *, device="cpu"):
     from mcp import types
     from mcp.server import Server
 
@@ -225,7 +226,7 @@ def server(root):
     @api.call_tool()
     async def run(name, arguments):
         with redirect_stdout(sys.stderr):
-            result = dispatch(root, name, arguments)
+            result = dispatch(root, name, arguments, device=device)
         return [
             types.TextContent(type="text", text=json.dumps(result, allow_nan=False))
         ]
@@ -233,7 +234,7 @@ def server(root):
     return api
 
 
-async def serve(root):
+async def serve(root, *, device="cpu"):
     from mcp.server.stdio import stdio_server
 
     # On Windows, initialize native runtimes before the stdio worker blocks
@@ -243,7 +244,7 @@ async def serve(root):
 
         for module in ("torch", "numba", "trimesh"):
             import_module(module)
-    api = server(root)
+    api = server(root, device=device)
     async with stdio_server() as (reader, writer):
         await api.run(reader, writer, api.create_initialization_options())
 
@@ -251,10 +252,11 @@ async def serve(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args()
     if not args.root.is_dir():
         parser.error("Select an existing jobs directory")
-    asyncio.run(serve(args.root.resolve()))
+    asyncio.run(serve(args.root.resolve(), device=args.device))
 
 
 if __name__ == "__main__":

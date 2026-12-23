@@ -19,6 +19,7 @@ def main():
             "optimize",
             "groom",
             "finish",
+            "direct",
             "drape",
             "refine",
             "check",

@@ -145,3 +145,214 @@ def fit_field(
         train=train,
         history=history,
     )
+
+
+def effective_rank(scales):
+    """Effective covariance dimension, invariant to units and rotation."""
+    probability = scales.square().clamp_min(1.0e-16)
+    probability = probability / probability.sum(-1, keepdim=True)
+    return (-(probability * probability.log()).sum(-1)).exp()
+
+
+def rotation(q):
+    """World columns of a scalar-first unit quaternion."""
+    w, x, y, z = torch.nn.functional.normalize(q, dim=-1).unbind(-1)
+    return torch.stack(
+        (
+            1 - 2 * (y * y + z * z),
+            2 * (x * y - w * z),
+            2 * (x * z + w * y),
+            2 * (x * y + w * z),
+            1 - 2 * (x * x + z * z),
+            2 * (y * z - w * x),
+            2 * (x * z - w * y),
+            2 * (y * z + w * x),
+            1 - 2 * (x * x + y * y),
+        ),
+        -1,
+    ).view(-1, 3, 3)
+
+
+@torch.no_grad()
+def densify(optimizer, grad, seen, budget, *, fraction=0.2, prune=0.015, split_mm=0.8):
+    """Clone compact high-gradient primitives, bisect broad ones, retire weak ones."""
+    groups = optimizer.param_groups
+    x, q, logsize, logit, color = [group["params"][0] for group in groups]
+    alpha = logit.sigmoid()
+    live = alpha >= prune
+    if not live.any():
+        live[alpha.argmax()] = True
+    ids = torch.where(live)[0]
+    if len(ids) > budget:
+        raise ValueError("Population exceeds dense budget")
+    value = grad / seen.clamp_min(1)
+    candidates = torch.where(live & (seen > 0) & (value > 0))[0]
+    number = min(budget - len(ids), int(len(ids) * fraction), len(candidates))
+    chosen = candidates[value[candidates].topk(number).indices]
+    old = torch.cat((ids, chosen))
+    new = [v[old].clone() for v in (x, q, logsize, logit, color)]
+    parent = torch.searchsorted(ids, chosen)
+    child = torch.arange(len(ids), len(old), device=x.device)
+    axis = logsize[chosen].argmax(-1)
+    row = torch.arange(number, device=x.device)
+    size = logsize[chosen][row, axis].exp()
+    broad = size >= split_mm
+    # Break symmetry even for compact clones. Preserve marginal variance
+    # along the split direction by reducing the daughters' standard deviation.
+    offset = torch.where(broad, 0.65, 0.12)
+    displacement = rotation(q[chosen])[row, :, axis] * (size * offset)[:, None]
+    new[0][parent] -= displacement
+    new[0][child] += displacement
+    for k in (parent, child):
+        new[2][k, axis] += 0.5 * torch.log1p(-offset.square())
+        new[3][k] = torch.logit(
+            (1 - (1 - alpha[chosen]).sqrt()).clamp(1.0e-6, 1 - 1.0e-6)
+        )
+    for group, v in zip(groups, new, strict=True):
+        prev = group["params"][0]
+        state = optimizer.state.pop(prev, {})
+        for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+            if key in state:
+                state[key] = state[key][old]
+                state[key][child] = 0
+                state[key][parent] = 0
+        group["params"] = [v.requires_grad_()]
+        optimizer.state[v] = state
+    return new, {
+        "count": len(old),
+        "pruned": len(x) - len(ids),
+        "split": int(broad.sum()),
+        "cloned": int((~broad).sum()),
+    }
+
+
+def fit_dense(
+    capture,
+    train,
+    mesh,
+    path,
+    *,
+    steps=3000,
+    count=24000,
+    budget=250000,
+    interval=150,
+    erank=0.003,
+    device="cuda",
+):
+    """Native-resolution hair-field fit through the public gsplat rasterizer.
+
+    The rank prior is appropriate for hair-only captures. Fitting a mixed
+    skin/hair field requires a class gate or setting erank to zero.
+    """
+    from gsplat import rasterization
+
+    from .strand_fit import photometric
+
+    if (
+        steps < 1
+        or not train
+        or count < 1
+        or budget < count
+        or interval < 1
+        or erank < 0
+    ):
+        raise ValueError("Invalid dense field configuration")
+    if torch.device(device).type != "cuda":
+        raise ValueError("The dense gsplat fit requires CUDA")
+    subset = np.asarray(train)[
+        np.linspace(0, len(train) - 1, min(len(train), 32), dtype=int)
+    ]
+    x, _ = seed(capture, subset, mesh, 128, count, device)
+    n = len(x)
+    rng = np.random.default_rng(887)
+
+    def tensor(a):
+        return torch.as_tensor(a, device=device, dtype=torch.float32)
+
+    q = tensor(rng.normal(size=(n, 4)))
+    logsize = tensor(np.broadcast_to(np.log([1.4, 0.7, 0.7]), (n, 3)).copy())
+    model = [x, q, logsize, x.new_full((n,), -1.8), x.new_full((n, 3), -1.5)]
+    opt = torch.optim.Adam(
+        [
+            {"params": [v.requires_grad_()], "lr": r}
+            for v, r in zip(model, (0.036, 0.009, 0.017, 0.044, 0.032), strict=True)
+        ],
+        eps=1.0e-12,
+    )
+    depth = Depth(mesh)
+    walls = {}
+    history = []
+    events = []
+    queue = []
+    for step in range(steps):
+        if step % interval == 0:
+            magnitude, seen = x.new_zeros((2, len(model[0])))
+        if not queue:
+            queue = rng.permutation(train).tolist()
+        i = queue.pop()
+        frame = capture.frames[i]
+        h, w = frame.shape[:2]
+        target = tensor(frame.astype("f4") / 255)
+        matte = tensor(capture.observation(i)[1])
+        W, K = tensor(capture.W[i]), tensor(capture.K[i])
+        if len(W) == 3:
+            W = torch.cat((W, tensor([[0, 0, 0, 1]])))
+        if i not in walls:
+            walls[i] = depth.zbuffer(capture.W[i], capture.K[i], (h, w)).astype("f4")
+        wall = tensor(walls[i])
+        x, q, logsize, logit, color = model
+        with torch.no_grad():
+            camera = x @ W[:3, :3].T + W[:3, 3]
+            uv = camera @ K.T
+            u, v = (uv[:, :2] / uv[:, 2:].clamp_min(0.001)).long().T
+            visible = camera[:, 2] < wall[v.clamp(0, h - 1), u.clamp(0, w - 1)] + 0.5
+        opt.zero_grad(set_to_none=True)
+        scales = logsize.exp()
+        eps = 0.14 - 0.07 * step / max(steps - 1, 1)
+        rgb, alpha, info = rasterization(
+            x,
+            q,
+            scales,
+            logit.sigmoid() * visible,
+            color.sigmoid(),
+            W[None],
+            K[None],
+            w,
+            h,
+            packed=False,
+            eps2d=eps,
+        )
+        info["means2d"].retain_grad()
+        loss = (
+            photometric(rgb[0], target * matte[..., None])
+            + (alpha[0, ..., 0] - matte).abs().mean()
+        )
+        loss = loss + erank * (effective_rank(scales) - 1.35).clamp_min(0).mean()
+        if not torch.isfinite(loss):
+            raise FloatingPointError("Nonfinite dense fit")
+        loss.backward()
+        opt.step()
+        with torch.no_grad():
+            logsize.clamp_(-4, 2.3)
+            q.copy_(torch.nn.functional.normalize(q, dim=-1))
+            radii = info["radii"][0].reshape(len(x), -1)
+            hit = (radii > 0).all(1) & visible
+            magnitude += info["means2d"].grad[0].norm(dim=-1) * hit
+            seen += hit
+            history.append(float(loss))
+            if (step + 1) % interval == 0 and step + 1 < 0.85 * steps:
+                model, event = densify(opt, magnitude, seen, budget)
+                events.append([step + 1, *event.values()])
+    with torch.no_grad():
+        basis = rotation(q) * logsize.exp()[:, None, :]
+        cov = basis @ basis.transpose(1, 2)
+        np.savez(
+            path,
+            x=x.detach().cpu().numpy(),
+            cov=cov.cpu().numpy(),
+            opacity=logit.sigmoid().cpu().numpy(),
+            rgb=color.sigmoid().cpu().numpy(),
+            train=train,
+            history=history,
+            events=events,
+        )

@@ -1,0 +1,53 @@
+# Native connected-fiber fitting
+
+The native pass starts from an existing checked groom. It fits a stratified subset of the real fibers at the input pixel resolution. The host and cameras stay fixed. Store the same calibration, matte and training split used by the upstream flow fit.
+
+## Run
+
+Install the fit extra, a CUDA build of PyTorch, nvcc and a matching C++17 host toolchain. Run in a trusted writable job directory before exporting.
+
+```sh
+curvilinear-groom direct job/capture.json --device cuda
+curvilinear-groom check job/capture.json
+```
+
+To include the pass in a fresh reconstruction, put a `direct` object in the initial manifest and use `run --device cuda` with the manifest path. An empty object selects defaults. Changing the manifest invalidates upstream stage metadata. Use the standalone stage on an existing job to retain its manifest. The MCP server accepts an operator-selected `--device cuda`. Clients use `run_stage` with stage `direct`. Device selection stays with the operator.
+
+| Option | Default | Meaning |
+|---|---:|---|
+| count | 20480 | Independent polylines, capped by existing fibers |
+| stations | 32 or 52 | Short or long initialization, before adaptive edits |
+| views | 96 | Evenly spaced rows within the training split |
+| steps | 960 | One native image per update |
+| interval | 200 | Graph edits and nearby-axis refresh |
+| knots | 8 | Per-fiber arc controls |
+| kernel | beta | Compact fourth-order profile or gaussian |
+| lr | 0.026 | Initial vertex step in mm |
+| seed | 713 | Training sampler |
+
+The portable tensor renderer is available for small CPU experiments. Keep counts small enough for the per-pixel hit lists. The native pass rejects CPU counts above 2048. Image precomputation uses host memory proportional to the number of selected pixels. CUDA uses memory proportional to tile overlap. The first render compiles the installed translation unit into a per-user cache keyed by source, compiler version and device architecture.
+
+## What is fitted
+
+- A 16×16 tile bins segment bounds and sorts by positive midpoint depth. Each 64-segment bucket records incoming transmittance and accumulated features. Its backward block reconstructs the suffix contribution from the final pixel and the prefix. Ordering, visibility and frustum clip choices are discrete.
+- A frustum-clipped training-camera frequency bound refreshes every 100 steps and after topology changes. World variance is 0.2 divided by squared maximum frequency. Pixel variances are 0.3 for the compact kernel and 0.1 for the Gaussian. Mass compensation uses the unfiltered transverse scale.
+- A visible dual cell on the fixed head surface carries a learnable RGB value. Cell zero represents the background. The proxy optimizes color only. The observed matte routes photometric derivatives between the proxy and the strand layer. The foreground carries RGB controls and first-order directional coefficients. RGB L1 and D-SSIM have weights 0.8 and 0.2.
+- Coverage charges missing foreground twice as strongly as excess. Distance-transform samples, normalized double-angle measurements, scale-aware turning and a detached neighboring axis field guide geometry. The latter queries up to 64 nearby segments from the top 30 percent by image-gradient exposure, omits the same strand, and rejects weak or conflicting votes.
+- Roots remain fixed. A 256³ signed-distance field rejects inward descent near the surface and projects in bounded increments. The grid cannot certify a swept edge. Physical release checks centerlines, tapered radii, the half-millimeter seating allowance, first-edge returns and full first-edge contact with excluded triangles.
+- Opposing lateral gradients trigger splits. The observed hull and optical volume guide tip growth and retraction. Adam buffers follow surviving and interpolated vertices. Low terminal opacity shortens a path and interior gaps are bridged between supported vertices. Transport back to uniform samples preserves the original fine bends. Nearby existing strands can share smooth residuals according to six-point path proximity. This pass creates no new child fibers.
+- Long hair uses a pair of crown banks, density compensation along the meridian and a rounded frontal fan. Compact styles use fitted locks as tangent-gated attractors and release a small fraction of peripheral families. These are geometric priors. The shading coefficients learned for image reconstruction are kept separate from physical reflectance. For controlled Blender comparisons, `reviewed_material(..., matched_lobes=True)` holds the scattering settings constant when a gradient is present.
+
+The first standalone call preserves its incoming archive as `direct/seed.npz`. Repeats start there. A fresh upstream finish refreshes the seed. The variable graph, appearance and optimizer history are saved in `direct/graph.npz` and `direct/report.json`. Physical checks precede publication to the working groom. For jobs with a body, check the free groom and the final drape independently.
+
+## Optional upstream Gaussian field
+
+In a new job without a supplied field, setting `"dense_gaussians": {}` selects the CUDA gsplat stage. It starts from the visual hull and fits native RGB and coverage. The options are `count` (24000), `budget` (250000), `steps` (3000), `interval` (150) and `erank` (0.003). The rank prior targets hair-only masks. Set its weight to zero for mixed anatomy. Visibility-weighted projected gradients select ellipsoids. Wide ellipsoids split along the long axis and compact ones clone with a small offset. Daughter opacity preserves transmittance at coincidence. The optimizer retains moments for unmodified survivors. The output event columns are step, population, pruned, split and cloned.
+
+## Verification
+
+```sh
+python -m pytest -q
+python tests/cuda_verify.py
+```
+
+The standalone device test requires CUDA. It compares forward pixels, gradients and directional differences against the reference for both kernels with overlapping buckets, a depth discontinuity, an end-on segment and partial edge tiles. A numerical pass certifies those fixtures. Judge the groom from held camera views and inspect its physical archive separately.

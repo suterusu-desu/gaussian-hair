@@ -26,7 +26,7 @@ curvilinear-groom-mcp = "curvilinear_groom.mcp_server:main"
 packages = ["curvilinear_groom"]
 
 [tool.setuptools.package-data]
-curvilinear_groom = ["strand_clearance.cpp"]
+curvilinear_groom = ["strand_clearance.cpp","tile.cu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

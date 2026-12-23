@@ -194,6 +194,9 @@ class Host:
             bad |= self.cell[faces] < 0
             bad |= np.sum((p[:, 1] - p[:, 0]) * self.normals(faces), axis=1) <= 0
             bad |= self.probe.seat_contacts(self.vm, self.t, p[:, :2], r[:, :2])[1]
+            # A continuous contact patch can overrun the follicle allowance
+            # without ever leaving and returning. Check that case as well.
+            bad |= self.probe.query(self.vm, self.t, p[:, :2], r[:, :2]).any(1)
             if len(self.excluded):
                 bad |= self.probe.query(
                     self.vm, self.excluded, p[:, :2], r[:, :2], seated=False

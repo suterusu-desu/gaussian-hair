@@ -16,7 +16,7 @@ optional strokes + bounds   -->  multi-view guide fitting
          radius checks  -->  Curves / Alembic / GLB lines / LSS
 ```
 
-All jobs start with automatic covariance tracing and scalp boundary estimation. Artist strokes and control intervals add local information. Occluded growth is inferred. The optimized grayscale appearance is separate from the fiber material.
+All jobs start with automatic covariance tracing and scalp boundary estimation. Artist strokes and control intervals add local information. Occluded growth is inferred. The initial guide fit uses grayscale. [Native direct fitting](docs/DIRECT.md) adds RGB, degree-one directional appearance and variable topology before physical qualification.
 
 ## Install from a checkout
 
@@ -30,7 +30,7 @@ python -m pytest
 curvilinear-groom --help
 ```
 
-The base installation only provides dependencies for lightweight strand consumers. Install the fit extra for the CLI. GPU fitting can use a compatible CUDA build of PyTorch and --device cuda. Both Gaussian and curve projection use the differentiable tensor implementation in gsplat.
+The base installation only provides dependencies for lightweight strand consumers. Install the fit extra for the CLI. GPU fitting can use a compatible CUDA build of PyTorch and --device cuda. The portable reference uses gsplat's differentiable projection. The optional native strand pass builds its own tiled CUDA renderer with nvcc. The dense Gaussian fit uses the public gsplat rasterizer.
 
 ## Reproduce the copper bob
 
@@ -92,7 +92,7 @@ curvilinear-groom-mcp --root ./jobs
 
 Configure the client for stdio using that executable and an absolute jobs directory. Prepare each trusted job as a dedicated writable folder such as `jobs/demo` with `capture.json` and flat, local asset filenames. Only the operator chooses the root. Keep other writers out while serving. Links, special files, path components, external GLB resources and OBJ material references are rejected. Jobs can overwrite their own stage outputs. Use the CLI for an external Blender process, GPU selection or an artist recipe.
 
-All six tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `volume`, `fit`, `optimize`, `groom`, `finish` or `motion` in pipeline order. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate.
+All six tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `volume`, `fit`, `optimize`, `groom`, `finish`, `direct`, `drape` or `motion` in pipeline order. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate.
 
 ## Input contract
 

@@ -127,14 +127,17 @@ class Pipeline:
         self.finish()
 
     def gaussians(self):
-        from .gaussians import fit_field
+        from .gaussians import fit_dense, fit_field
 
-        fit_field(
+        options = self.meta.get("dense_gaussians")
+        fit = fit_dense if options is not None else fit_field
+        fit(
             self.capture,
             self.train,
             self.mesh,
             self.root / "splats.npz",
             device=self.device,
+            **dict(options or {}),
         )
 
     def views(self, count):
@@ -469,10 +472,84 @@ class Pipeline:
         if self.meta.get("refine"):
             save(self.root / "overrides.json", self.meta["refine"])
             refine(self, self.root / "overrides.json", inline=True)
-        if "body" in self.meta:
+        if self.meta.get("direct") is not None:
+            self.direct(fresh=True)
+        elif "body" in self.meta:
             (self.root / "groom.npz").replace(self.root / "undraped.npz")
             (self.root / "check.json").replace(self.root / "undraped-check.json")
             self.drape()
+
+    def direct(self, *, fresh=False):
+        """Fit connected fibers to original pixels, then qualify and drape."""
+        from .direct_fit import apply_fit, observations, optimize
+        from .path_flux import Host
+        from .refine import load_curves, save_curves
+        from .ribbons import collect, filaments, separate, sweep, underlayer
+        from .strand_fit import Solid
+
+        if (self.root / "export").exists():
+            raise FileExistsError("Preserve the exported groom in its current job")
+        volume, s = self.surface()
+        opts = dict(self.meta.get("direct", {}))
+        if self.device == "cpu" and opts.get("count", 20480) > 2048:
+            raise ValueError(
+                "Use --device cuda for a native fit or request a small CPU count"
+            )
+        rows = self.views(opts.pop("views", 96))
+        source = self.root / "groom.npz"
+        free = self.root / "undraped.npz"
+        stage = self.root / "direct"
+        stage.mkdir(exist_ok=True)
+        seed = stage / "seed.npz"
+        if fresh or not seed.exists():
+            data = load_curves(
+                free if not fresh and "body" in self.meta and free.exists() else source
+            )
+            save_curves(seed, data)
+            save(stage / "source.json", {"manifest": self.tag})
+        else:
+            if json.loads((stage / "source.json").read_text())["manifest"] != self.tag:
+                raise ValueError(
+                    "Rebuild the physical seed after changing the manifest"
+                )
+            data = load_curves(seed)
+        probe = self._probe()
+        host = Host(s.v, s.t, s.eligible, s.t[~domain(self.mesh)[1]], s.part, probe)
+        original = data["points"].copy()
+        report = {"train": rows, "separation": separate(host, data)}
+        solid = Solid(s.v, s.t, probe, 1.0, 10.0, resolution=256)
+        views = observations(self.capture, s, rows)
+        fitted = stage / "graph.npz"
+        opts.setdefault("stations", 52 if report["separation"]["bank_sweep"] else 32)
+        opts.setdefault("steps", 960)
+        report["optimization"] = optimize(
+            data, views, volume, solid, len(s.v), fitted, device=self.device, **opts
+        )
+        del views, solid
+        graph = load(fitted)
+        report["physical"] = apply_fit(data, graph, host)
+        report["locks"] = collect(host, data, graph, original)
+        if report["separation"]["bank_sweep"]:
+            report["support"] = underlayer(host, data)
+            report["fan"] = sweep(host, data)
+        else:
+            report["tendrils"] = filaments(host, data, graph)
+        del graph, original
+        save_curves(stage / "groom.npz", data)
+        save(stage / "report.json", report)
+        self.check(stage)
+        if "body" in self.meta:
+            save_curves(free, data)
+            save(
+                self.root / "undraped-check.json",
+                json.loads((stage / "check.json").read_text()),
+            )
+            self.drape()
+        else:
+            save_curves(source, data)
+            save(
+                self.root / "check.json", json.loads((stage / "check.json").read_text())
+            )
 
     def standing(self, s):
         """The scalp on its whole body when the photographs show only the head."""

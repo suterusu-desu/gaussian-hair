@@ -196,6 +196,8 @@ def rasterize(
     *,
     depth_mode="perspective",
     softening=1e-9,
+    mip_variance=None,
+    backend="auto",
 ):
     """Composite independent projected segments with per-segment attributes.
 
@@ -220,7 +222,11 @@ def rasterize(
             .clamp_min(1e-12)
             .sqrt()
         )
+    if kernel not in ("gaussian", "beta") or backend not in ("auto", "tiles", "torch"):
+        raise ValueError("Invalid footprint or rasterizer")
     filtered2 = s.square() + (0.3 if kernel == "beta" else 0.1)
+    if mip_variance is not None:
+        filtered2 = filtered2 + scale.square() * mip_variance
     radius = filtered2.sqrt()
     norm = math.sqrt(2 * math.pi)
     cutoff = 6 * radius
@@ -229,6 +235,29 @@ def rasterize(
         cutoff = radius
         norm = math.sqrt(12) * 256 / 315
     mass = strength * lengths * scale * s / (norm * filtered2)
+    denominator = (dx.square() + dy.square() + softening).clamp_min(1e-9)
+    features = torch.cat(
+        (
+            torch.ones_like(z[:, None]),
+            gray.reshape(len(z), -1),
+            ((dx.square() - dy.square()) / denominator)[:, None],
+            (2 * dx * dy / denominator)[:, None],
+        ),
+        1,
+    )
+    if backend == "tiles" or (
+        backend == "auto"
+        and depth_mode == "midpoint"
+        and a.is_cuda
+        and a.dtype == torch.float32
+    ):
+        from .hair_splat_gpu import render_tiles
+
+        if depth_mode != "midpoint":
+            raise ValueError("Tiles require midpoint ordering")
+        return render_tiles(
+            a, b, z, radius, mass, features, image_size, zbuffer, kernel
+        )
     edge, px, pixel = _footprint(a, b, cutoff, h, w)
     depth = _hit_depth(pixel, edge, a, b, za, zb, z, depth_mode)
     if zbuffer is not None:
@@ -236,17 +265,9 @@ def rasterize(
         depth = depth[visible]
         edge, px, pixel = edge[visible], px[visible], pixel[visible]
     tau = convolution(pixel, a[edge], b[edge], radius[edge], kernel) * mass[edge]
-    denominator = (dx.square() + dy.square() + softening).clamp_min(1e-9)
-    features = torch.stack(
-        (
-            torch.ones_like(z),
-            gray,
-            (dx.square() - dy.square()) / denominator,
-            2 * dx * dy / denominator,
-        ),
-        1,
+    return composite(px, depth, tau, features[edge], h * w).reshape(
+        h, w, features.shape[1]
     )
-    return composite(px, depth, tau, features[edge], h * w).reshape(h, w, 4)
 
 
 def attraction(tips, starts, tip_sigma, start_sigma):
@@ -263,3 +284,34 @@ def merge(roots, tails, tolerance):
         raise ValueError("Unresolved curve endpoints")
     joint = (roots[:, -1:] + tails[:, :1]) * 0.5
     return torch.cat((roots[:, :-1], joint, tails[:, 1:]), dim=1)
+
+
+@torch.no_grad()
+def mip_filter(a, b, cameras, image_size, variance=0.2):
+    """World-space variance from the finest observed projected frequency.
+
+    Clip the segment against each homogeneous frustum before measuring
+    depth. Even an edge with both endpoints off screen can be visible.
+    """
+    h, w = image_size
+    best = a.new_zeros(len(a))
+    for W, K in cameras:
+        P = K @ W[:3, :]
+        p = a @ P[:, :3].T + P[:, 3]
+        q = b @ P[:, :3].T + P[:, 3]
+
+        def planes(x):
+            u, v, z = x.unbind(1)
+            return torch.stack([u, w * z - u, v, h * z - v, z - 1.0e-4], 1)
+
+        start, end = planes(p), planes(q)
+        slope = end - start
+        t = -start / torch.where(slope == 0, 1.0, slope)
+        low = torch.where(slope > 0, t, 0.0).amax(1).clamp_min(0)
+        high = torch.where(slope < 0, t, 1.0).amin(1).clamp_max(1)
+        valid = (low <= high) & ((start >= 0) | (end >= 0)).all(1)
+        dz = q[:, 2] - p[:, 2]
+        near = p[:, 2] + dz * torch.where(dz > 0, low, high)
+        freq = torch.maximum(K[0, 0], K[1, 1]) / near.clamp_min(1.0e-4)
+        best = torch.maximum(best, torch.where(valid, freq, 0.0))
+    return torch.where(best > 0, variance / best.square(), 0.0)

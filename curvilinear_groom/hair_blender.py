@@ -234,7 +234,7 @@ def configure_cycles(scene):
     scene.cycles.transparent_max_bounces = 12
 
 
-def reviewed_material(gradient=False, tips=False):
+def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
     """Read linear per-fiber reflectance without projecting baked hair lighting."""
     import bpy
 
@@ -263,16 +263,19 @@ def reviewed_material(gradient=False, tips=False):
     if gradient:
         # Intercept is normalized distance along each curve. The pigment is
         # already in linear reflectance, so no second tint multiplier is needed.
-        shader.inputs["IOR"].default_value = 1.431
-        shader.inputs["Roughness"].default_value = 0.215
-        shader.inputs["Radial Roughness"].default_value = 0.26
-        shader.inputs["Random Roughness"].default_value = 0.12
+        # Matched reviews vary the pigment without changing the scattering
+        # model between constant-color and gradient archives.
+        if not matched_lobes:
+            shader.inputs["IOR"].default_value = 1.431
+            shader.inputs["Roughness"].default_value = 0.215
+            shader.inputs["Radial Roughness"].default_value = 0.26
+            shader.inputs["Random Roughness"].default_value = 0.12
         root = tree.nodes.new("ShaderNodeAttribute")
         root.attribute_name = "hair_root"
         fade = tree.nodes.new("ShaderNodeAttribute")
         fade.attribute_name = "hair_fade"
         info = tree.nodes.new("ShaderNodeHairInfo")
-        if tips:
+        if tips and not matched_lobes:
             # Spread specular energy at the root without changing pigmentation.
             gloss = tree.nodes.new("ShaderNodeMapRange")
             gloss.interpolation_type = "SMOOTHSTEP"

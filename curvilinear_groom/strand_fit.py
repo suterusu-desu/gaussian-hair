@@ -31,11 +31,24 @@ class Solid:
     cut at the neck still stands on one.
     """
 
-    def __init__(self, vertices, triangles, probe, step, reach, floor=None):
-        self.step = step
+    def __init__(
+        self, vertices, triangles, probe, step, reach, floor=None, *, resolution=None
+    ):
         self.floor = floor
         self.low = vertices.min(0) - reach
-        shape = np.ceil((np.ptp(vertices, axis=0) + 2 * reach) / step).astype(int) + 1
+        if resolution is None:
+            shape = (
+                np.ceil((np.ptp(vertices, axis=0) + 2 * reach) / step).astype(int) + 1
+            )
+        else:
+            if resolution < 8:
+                raise ValueError("Insufficient SDF resolution")
+            shape = np.full(3, resolution)
+            step = (np.ptp(vertices, axis=0).max() + 2 * reach) / (resolution - 1)
+            self.low = (
+                vertices.min(0) + vertices.max(0) - step * (resolution - 1)
+            ) * 0.5
+        self.step = step
         grid = np.stack(np.meshgrid(*map(np.arange, shape), indexing="ij"), -1)
         points = (self.low + step * grid.reshape(-1, 3)).astype("f4")
         scene = EmbreeScene()
@@ -596,3 +609,71 @@ def fit(capture, scalp, probe, initial, out, device, train, hold, steps, options
             indent=2,
         )
     )
+
+
+def routed_backward(foreground, alpha, proxy, mask):
+    """Composite normally, routing appearance derivatives by observed ownership."""
+
+    def route(x, w):
+        return x.detach() + (x - x.detach()) * w[..., None]
+
+    return route(foreground, mask) + (1 - route(alpha[..., None], mask)) * route(
+        proxy, 1 - mask
+    )
+
+
+def photometric(prediction, reference):
+    """RGB L1 and local D-SSIM in unit-range image coordinates."""
+
+    def pack(a):
+        return a.movedim(-1, 0)[None]
+
+    x, y = pack(prediction), pack(reference)
+    m, n, xx, yy, xy = F.avg_pool2d(
+        torch.cat([x, y, x * x, y * y, x * y], 1), 7, 1, 3, count_include_pad=False
+    ).chunk(5, 1)
+    luminance = (2 * m * n + 0.01**2) / (m.square() + n.square() + 0.01**2)
+    structure = (2 * (xy - m * n) + 0.03**2) / (xx + yy - m * m - n * n + 0.03**2)
+    return 0.8 * (x - y).abs().mean() + 0.1 * (1 - (luminance * structure).mean())
+
+
+def scale_turn(x, strands, width):
+    """Angle change per unit length. Ignore joints unresolved at fiber scale."""
+    j = strands.joint
+    a, b = x[j] - x[j - 1], x[j + 1] - x[j]
+    s, t = a.norm(dim=1), b.norm(dim=1)
+    span = ((s + t) * 0.5).detach().clamp_min(1.0e-5)
+    angle = torch.atan2(torch.linalg.cross(a, b).norm(dim=1), (a * b).sum(1))
+    keep = (s >= 2 * width) & (t >= 2 * width)
+    return (angle.square() * keep / span).sum() / (span * keep).sum().clamp_min(1.0e-5)
+
+
+def angular_loss(image, observed, weight):
+    """Opacity normalized axial alignment, weighted by multiband evidence."""
+    alpha = image[..., 0]
+    axis = image[..., -2:] / alpha[..., None].clamp_min(1.0e-6)
+    good = (axis.norm(dim=2) > 0.1) & (alpha > 0.1)
+    a, b = axis.unbind(-1)
+    c, d = observed.unbind(-1)
+    angle = torch.atan2(
+        torch.where(good, a * d - b * c, 0.0),
+        torch.where(good, a * c + b * d, 1.0) + 1.0e-8,
+    )
+    return 0.5 * (angle.abs() * weight).sum() / weight.sum().clamp_min(1.0e-6)
+
+
+def opacity_surgery(values, threshold=0.1):
+    """Return retained arc fractions and interior gaps to reconnect.
+
+    Only a contiguous low-opacity terminal run can shorten a rooted strand.
+    An interior dip gets bridged by the two supported endpoints.
+    """
+    if values.ndim != 2 or values.shape[1] < 2:
+        raise ValueError("Expected two or more control values per fiber")
+    k = values.shape[1]
+    idx = np.arange(k)
+    live = values >= threshold
+    last = np.where(live, idx, 0).max(1)
+    count = np.maximum(last, 1)
+    gaps = (~live) & (idx > 0) & (idx < last[:, None])
+    return count / (k - 1), gaps
