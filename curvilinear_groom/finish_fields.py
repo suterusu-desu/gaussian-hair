@@ -144,3 +144,89 @@ def settle(points, volume, margin_mm=3, spacing_mm=0.5, threshold=0.012, max_mov
             np.linalg.norm(delta, axis=2), [50, 95, 100]
         ).tolist()
     }
+
+
+def turn_allowance(points, ceiling=58.0):
+    """Simultaneous per-vertex displacement balls, in input length units.
+
+    Each end of an edge may move by half its rotation budget. The difference
+    then fits in a ball subtending half the tighter adjacent angular slack.
+    """
+    if not 0 < ceiling < 180:
+        raise ValueError("Invalid turn limit")
+    edge = np.diff(np.asarray(points, float), axis=-2)
+    length = np.linalg.norm(edge, axis=-1)
+    if np.any(length <= 0):
+        raise ValueError("Zero edge")
+    t = edge / length[..., None]
+    turn = np.arccos((t[..., 1:, :] * t[..., :-1, :]).sum(-1).clip(-1, 1))
+    slack = np.maximum(0, np.deg2rad(ceiling) - turn)
+    angle = np.full_like(length, np.deg2rad(ceiling))
+    angle[..., :-1] = np.minimum(angle[..., :-1], slack)
+    angle[..., 1:] = np.minimum(angle[..., 1:], slack)
+    budget = 0.5 * length * np.sin(0.5 * angle)
+    return np.concatenate(
+        [
+            np.zeros_like(budget[..., :1]),
+            np.minimum(budget[..., 1:], budget[..., :-1]),
+            budget[..., -1:],
+        ],
+        axis=-1,
+    )
+
+
+def clump_offset(offset, normal, damping=0.65, *, tangent=None, spread=None):
+    """Damp normal pull. Optionally remove axial slip and limit ribbon travel."""
+    if not 0 <= damping <= 1:
+        raise ValueError("Invalid damping")
+    delta = np.asarray(offset, float)
+    n = np.asarray(normal, float)
+    if tangent is not None:
+        axis = np.asarray(tangent, float)
+        axis = axis / np.maximum(np.linalg.norm(axis, axis=-1, keepdims=True), 1.0e-12)
+        delta = delta - axis * (axis * delta).sum(-1, keepdims=True)
+        n = n - axis * (axis * n).sum(-1, keepdims=True)
+    n = n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1.0e-12)
+    move = delta - damping * n * (delta * n).sum(-1, keepdims=True)
+    if spread is not None:
+        if np.any(np.asarray(spread) < 0):
+            raise ValueError("Invalid clump spread")
+        limit = (
+            0.46
+            * np.asarray(spread)
+            / np.maximum(np.linalg.norm(move, axis=-1), 1.0e-12)
+        )
+        move = move * np.minimum(1.0, limit)[..., None]
+    return move
+
+
+def clamp_finish(points, offset, clearance, ceiling=58.0):
+    limit = np.minimum(np.maximum(0, clearance), turn_allowance(points, ceiling))
+    ratio = limit / np.maximum(1.0e-12, np.linalg.norm(offset, axis=-1))
+    return offset * np.minimum(1, ratio)[..., None]
+
+
+def laplacian_map(points, weight=1.0, k=4):
+    """Frozen symmetric I + weight L, including strand edges and spatial kNN.
+
+    Encode with A @ x.reshape(-1,3), decode by solving with the same matrix.
+    """
+    from scipy.sparse import coo_matrix, diags
+
+    if weight < 0 or k < 0:
+        raise ValueError("Invalid graph parameters")
+    x = np.asarray(points, float)
+    if x.ndim != 3 or x.shape[-1] != 3:
+        raise ValueError("Expected a dense strand batch")
+    ids = np.arange(x.shape[0] * x.shape[1]).reshape(x.shape[:2])
+    a, b = ids[:, :-1].ravel(), ids[:, 1:].ravel()
+    if k:
+        flat = x.reshape(-1, 3)
+        j = cKDTree(flat).query(flat, k=list(range(1, min(k + 1, len(flat)) + 1)))[1]
+        i = np.broadcast_to(np.arange(len(flat))[:, None], j.shape)
+        valid = (i != j) & (np.cumsum(i != j, axis=1) <= k)
+        a, b = np.r_[a, i[valid]], np.r_[b, j[valid]]
+    adj = coo_matrix((np.ones(len(a)), (a, b)), shape=(ids.size,) * 2).tocsr()
+    adj = adj.maximum(adj.T)
+    adj.data.fill(1.0)
+    return diags(1 + weight * adj.sum(1).A1) - weight * adj

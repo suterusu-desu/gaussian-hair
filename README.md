@@ -151,6 +151,13 @@ Export writes export/lines.json with schema curvilinear.lss/1, a GLB with hidden
 
 The first edge is swept at full radius from the follicle itself against every face outside the declared growth domain. This closes the sub-millimetre seating exception at mask boundaries. Finish counts rejected roots and check repeats the test on the saved geometry.
 
+## CPU reconstruction studies
+
+[Measured shell to seated fibers](docs/MATH_NEXT.md) describes the optional
+transport, field, root, guide and settling modules. The experiments directory
+contains reproducible CPU ablations. These modules have no effect on the
+standard pipeline unless explicitly called.
+
 ## References
 
 George Shramko, Shrisudhan Govindarajan, Rudy Lam, Yizheng Xie, Daniel Rebain, David B. Lindell and Andrea Tagliasacchi, [Spaghetti Splatting: Differentiating Curvilinear Dirac Masses via Convolution](https://arxiv.org/abs/2611.12716v2), 2026. Independent implementation. Projection uses [gsplat](https://github.com/nerfstudio-project/gsplat). [Google GNM](https://github.com/google/GNM) is one optional source of labeled head geometry.

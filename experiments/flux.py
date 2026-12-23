@@ -1,0 +1,45 @@
+"""Compatibility imports for the original CPU notebooks and experiments."""
+
+from curvilinear_groom.path_flux import (
+    Host,
+    arc,
+    crossing,
+    ease,
+    fair_delta,
+    front_bank,
+    hermite,
+    layers,
+    partitions,
+    quota,
+    radial_chart,
+    redistribute,
+    sectors,
+    shell_flux,
+    support_score,
+    transport,
+)
+from curvilinear_groom.root_throat import arch, lift_axis, rebind, seam_slots, stagger
+
+__all__ = [
+    "Host",
+    "arc",
+    "arch",
+    "crossing",
+    "ease",
+    "fair_delta",
+    "front_bank",
+    "hermite",
+    "layers",
+    "lift_axis",
+    "partitions",
+    "quota",
+    "radial_chart",
+    "rebind",
+    "redistribute",
+    "seam_slots",
+    "sectors",
+    "shell_flux",
+    "stagger",
+    "support_score",
+    "transport",
+]
