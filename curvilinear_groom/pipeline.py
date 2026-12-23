@@ -91,6 +91,8 @@ class Pipeline:
         self.device = device
         self.root = root = manifest.resolve().parent
         self.meta = m = json.loads(manifest.read_text("utf8"))
+        if m.get("rods") is not None and m.get("direct") is not None:
+            raise ValueError("Choose one final fit, rods or direct")
         self.capture = Capture(manifest)
         self.train, self.hold = m["train"], m["hold"]
         validate_views(len(self.capture.frames), self.train, self.hold, m)
@@ -305,6 +307,15 @@ class Pipeline:
 
         _, s = self.surface()
         m = self.meta
+        if m.get("rods") is not None:
+            # Use measured streamlines for the physical seed. The optical
+            # stage is the only inverse-rendering solve in this route.
+            from .strand_fit import prepare_guides
+
+            initial = load(self.root / "initial.npz")
+            initial["curves"] = prepare_guides(initial["curves"], s.config.scale)
+            np.savez(self.fitted(), **initial)
+            return
         if s.measured:
             from .strand_fit import fit
 
@@ -394,6 +405,7 @@ class Pipeline:
         if (self.root / "export").exists():
             raise FileExistsError("Preserve the exported groom in its current job")
         (self.root / "undraped.npz").unlink(missing_ok=True)
+        (self.root / "rods.json").unlink(missing_ok=True)
         v, s = self.surface()
         rng = np.random.default_rng(374)
         sections = self.meta.get("sections", True)
@@ -472,12 +484,41 @@ class Pipeline:
         if self.meta.get("refine"):
             save(self.root / "overrides.json", self.meta["refine"])
             refine(self, self.root / "overrides.json", inline=True)
-        if self.meta.get("direct") is not None:
+        if self.meta.get("rods") is not None:
+            self.rods(fresh=True)
+        elif self.meta.get("direct") is not None:
             self.direct(fresh=True)
         elif "body" in self.meta:
             (self.root / "groom.npz").replace(self.root / "undraped.npz")
             (self.root / "check.json").replace(self.root / "undraped-check.json")
             self.drape()
+
+    def rods(self, *, fresh=False):
+        """Refit a physical groom with coupled rods and new bound microbundles."""
+        from shutil import copyfile
+
+        from .rods import reconstruct
+
+        if (self.root / "export").exists():
+            raise FileExistsError("Preserve the exported groom in its current job")
+        stage = self.root / "rods"
+        stage.mkdir(exist_ok=True)
+        seed = stage / "seed.npz"
+        tag = stage / "source.json"
+        source = self.root / "groom.npz"
+        if fresh or not seed.exists():
+            copyfile(source, seed)
+            save(tag, {"manifest": self.tag})
+        elif json.loads(tag.read_text())["manifest"] != self.tag:
+            raise ValueError("Rebuild the rod seed after changing the manifest")
+        report = reconstruct(self, seed, stage, **(self.meta.get("rods") or {}))
+        self.check(stage, standing=True)
+        save(stage / "report.json", report)
+        candidate = self.root / "qualified-rods.npz"
+        copyfile(stage / "groom.npz", candidate)
+        candidate.replace(source)
+        copyfile(stage / "check.json", self.root / "check.json")
+        save(self.root / "rods.json", report)
 
     def direct(self, *, fresh=False):
         """Fit connected fibers to original pixels, then qualify and drape."""
@@ -701,10 +742,16 @@ class Pipeline:
         print(report)
         self.check()
 
-    def check(self, folder=None):
+    def check(self, folder=None, *, standing=False):
         _, s = self.surface()
-        if not folder or folder == self.root:
-            s = self.standing(s) if (self.root / "undraped.npz").exists() else s
+        if standing or (
+            (not folder or folder == self.root)
+            and (
+                (self.root / "undraped.npz").exists()
+                or (self.root / "rods.json").exists()
+            )
+        ):
+            s = self.standing(s)
         folder = folder or self.root
         path = folder / "groom.npz"
         d = load(path)

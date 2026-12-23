@@ -20,6 +20,7 @@ def main():
             "groom",
             "finish",
             "direct",
+            "rods",
             "drape",
             "refine",
             "check",

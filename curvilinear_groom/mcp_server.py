@@ -21,6 +21,7 @@ STAGES = (
     "groom",
     "finish",
     "direct",
+    "rods",
     "drape",
     "motion",
 )

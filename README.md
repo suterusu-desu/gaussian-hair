@@ -16,7 +16,7 @@ optional strokes + bounds   -->  multi-view guide fitting
          radius checks  -->  Curves / Alembic / GLB lines / LSS
 ```
 
-All jobs start with automatic covariance tracing and scalp boundary estimation. Artist strokes and control intervals add local information. Occluded growth is inferred. The initial guide fit uses grayscale. [Native direct fitting](docs/DIRECT.md) adds RGB, degree-one directional appearance and variable topology before physical qualification.
+All jobs start with automatic covariance tracing and scalp boundary estimation. Artist strokes and control intervals add local information. Occluded growth is inferred. The initial guide fit uses grayscale. [Optical rods](docs/RODS.md) fits coupled cubic guides to batches of calibrated photographs and binds new fibers with optical-depth and contact constraints. [Native direct fitting](docs/DIRECT.md) adds RGB, degree-one directional appearance and variable topology before physical qualification.
 
 ## Install from a checkout
 

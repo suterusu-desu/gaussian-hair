@@ -235,7 +235,7 @@ def configure_cycles(scene):
 
 
 def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
-    """Read linear per-fiber reflectance without projecting baked hair lighting."""
+    """Vary pigment only. matched_lobes is retained for older callers."""
     import bpy
 
     material = bpy.data.materials.new("Fiber reflectance")
@@ -253,7 +253,7 @@ def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
         node for node in tree.nodes if node.bl_idname == "ShaderNodeBsdfHairPrincipled"
     )
     shader.parametrization = "COLOR"
-    shader.inputs["Roughness"].default_value = 0.275
+    shader.inputs["Roughness"].default_value = 0.25
     shader.inputs["Radial Roughness"].default_value = 0.315
     shader.inputs["Random Roughness"].default_value = 0.19
     shader.inputs["IOR"].default_value = 1.55
@@ -263,27 +263,11 @@ def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
     if gradient:
         # Intercept is normalized distance along each curve. The pigment is
         # already in linear reflectance, so no second tint multiplier is needed.
-        # Matched reviews vary the pigment without changing the scattering
-        # model between constant-color and gradient archives.
-        if not matched_lobes:
-            shader.inputs["IOR"].default_value = 1.431
-            shader.inputs["Roughness"].default_value = 0.215
-            shader.inputs["Radial Roughness"].default_value = 0.26
-            shader.inputs["Random Roughness"].default_value = 0.12
         root = tree.nodes.new("ShaderNodeAttribute")
         root.attribute_name = "hair_root"
         fade = tree.nodes.new("ShaderNodeAttribute")
         fade.attribute_name = "hair_fade"
         info = tree.nodes.new("ShaderNodeHairInfo")
-        if tips and not matched_lobes:
-            # Spread specular energy at the root without changing pigmentation.
-            gloss = tree.nodes.new("ShaderNodeMapRange")
-            gloss.interpolation_type = "SMOOTHSTEP"
-            gloss.inputs["From Max"].default_value = 0.45
-            gloss.inputs["To Min"].default_value = 0.34
-            gloss.inputs["To Max"].default_value = 0.23
-            tree.links.new(info.outputs["Intercept"], gloss.inputs["Value"])
-            tree.links.new(gloss.outputs[0], shader.inputs["Roughness"])
         ramp = tree.nodes.new("ShaderNodeMapRange")
         ramp.interpolation_type = "SMOOTHSTEP"
         tree.links.new(info.outputs["Intercept"], ramp.inputs["Value"])
