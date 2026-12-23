@@ -132,6 +132,34 @@ def direction_field(x, strands, exposure, radius=5.0, neighbors=64):
     return target
 
 
+@torch.no_grad()
+def measured_axes(x, strands, field, reach=5.0):
+    """Use nearby photographic axes, avoiding interpolation across crossing locks."""
+    from scipy.spatial import cKDTree
+
+    edge = strands.edge
+    mid = ((x[edge + 1] + x[edge]) * 0.5).cpu().numpy()
+    dx = F.normalize(x[edge + 1] - x[edge], dim=1).cpu().numpy()
+    tree = cKDTree(field["x"])
+    axes = np.zeros_like(mid)
+    for first in range(0, len(mid), 131072):
+        sl = slice(first, first + 131072)
+        dist, idx = tree.query(mid[sl], k=min(6, len(field["x"])), workers=5)
+        dist, idx = dist.reshape(len(mid[sl]), -1), idx.reshape(len(mid[sl]), -1)
+        directions = field["direction"][idx]
+        similarity = np.abs((directions * dx[sl, None]).sum(-1))
+        weight = (
+            np.maximum(0, 1 - (dist / reach) ** 2) ** 2
+            * field["confidence"][idx]
+            * similarity**2
+        )
+        best = weight.argmax(1)
+        rows = np.arange(len(best))
+        good = weight[rows, best] > 0.08
+        axes[sl][good] = directions[rows[good], best[good]]
+    return torch.as_tensor(axes, device=x.device)
+
+
 def field_loss(dx, axes):
     length = dx.norm(dim=1).detach()
     w = length * (axes.square().sum(1) > 0.5)
@@ -248,14 +276,22 @@ def optimize(
     out,
     *,
     device="cuda",
-    count=20480,
+    count=42000,
     stations=40,
-    steps=600,
+    steps=4116,
     knots=8,
-    interval=200,
+    interval=660,
     kernel="beta",
     seed=713,
-    lr=0.026,
+    lr=0.018,
+    field=None,
+    direction_weight=0.14,
+    angle_weight=0.68,
+    turn_weight=0.047,
+    min_edge=1.35,
+    snapshot=None,
+    warm=None,
+    decay_steps=None,
 ):
     """Fit actual fibers. Serialize ragged polylines with their original strand IDs."""
     from .hair_splat import mip_filter
@@ -264,6 +300,7 @@ def optimize(
     if count < 1 or steps < 1 or interval < 1 or stations < 5 or knots < 2 or not views:
         raise ValueError("Invalid direct fitting budget")
     started = time.perf_counter()
+    decay_steps = steps if decay_steps is None else decay_steps
     rng = np.random.default_rng(seed)
     ids, initial = select_fibers(data, count, stations, rng)
     count = len(ids)
@@ -303,8 +340,38 @@ def optimize(
     controls[:, :, 4] = -0.55
     controls.requires_grad_()
     sh = x.new_zeros(count, 3, 3, requires_grad=True)
-    base = send((np.median(data["radii"][ids], axis=1) / 0.04).clip(0.4, 1.5)) * 2.8
+    base = send((np.median(data["radii"][ids], axis=1) / 0.04).clip(0.4, 1.5)) * 1.45
     proxy = x.new_full((n_cells + 1, 3), 0.6, requires_grad=True)
+    if warm is not None:
+        # A completed epoch may be followed by a separate fine-tuning
+        # pass. Rebuild the optimizer and visibility history in this pass.
+        if not np.array_equal(ids, warm["ids"]) or not np.array_equal(
+            initial, warm["seed"]
+        ):
+            raise ValueError("Incompatible graph seed")
+        owner = warm["owner"]
+        if (
+            owner.ndim != 1
+            or not np.issubdtype(owner.dtype, np.integer)
+            or len(owner) < 2 * count
+            or owner.min() != 0
+            or owner.max() != count - 1
+            or (np.diff(owner) < 0).any()
+            or (np.bincount(owner) < 2).any()
+        ):
+            raise ValueError("Invalid graph ownership")
+        if warm["points"].shape != (len(owner), 3) or warm["u"].shape != owner.shape:
+            raise ValueError("Malformed ragged graph")
+        x = send(warm["points"]).clone().requires_grad_()
+        u = send(warm["u"])
+        strands = Strands(x, send(owner, torch.long))
+        if not torch.equal(x[strands.root], roots):
+            raise ValueError("Changed warm-start roots")
+        with torch.no_grad():
+            for name, a in [("controls", controls), ("sh", sh), ("proxy", proxy)]:
+                if a.shape != warm[name].shape:
+                    raise ValueError("Changed appearance dimensions")
+                a.copy_(send(warm[name]))
     solver = torch.optim.Adam(
         [
             {"params": [x], "lr": lr},
@@ -318,19 +385,58 @@ def optimize(
     pull = torch.zeros_like(x)
     exposure = torch.zeros_like(u)
     axes = None
+    measured = None
+    visits = np.zeros(len(views), dtype=int)
     longest = (
         float(np.linalg.norm(np.diff(initial, axis=1), axis=2).sum(1).max()) * 1.05
     )
     queue = []
     steps_log = []
+
+    def store_graph(path):
+        def array(v):
+            return v.detach().cpu().numpy()
+
+        if not torch.equal(x[strands.root], roots):
+            raise RuntimeError("Follicle displacement")
+        _, _, distances = arc_controls(x.detach(), strands, knots)
+        np.savez(
+            path,
+            ids=ids,
+            points=array(x),
+            owner=array(strands.owner),
+            u=array(u),
+            seed=initial,
+            controls=array(controls),
+            sh=array(sh),
+            proxy=array(proxy),
+            arc=array(distances),
+            visits=visits,
+        )
+        print("saved", step + 1, flush=True)
+
     rollback = 0
     for step in range(steps):
         if not queue:
             queue = list(rng.permutation(len(views)))
-        view = train_view(views[queue.pop()], device)
+        row = queue.pop()
+        visits[row] += 1
+        view = train_view(views[row], device)
         if step and step % interval == 0:
+            if x.is_cuda:
+                # Release inactive tile buffers before the ragged graph
+                # changes shape. Repeated growth can fragment the allocator.
+                torch.cuda.empty_cache()
             x, u, pull, exposure, strands, event = adapt(
-                solver, x, u, pull, exposure, strands, hull, solid, (0.6, longest, 1.5)
+                solver,
+                x,
+                u,
+                pull,
+                exposure,
+                strands,
+                hull,
+                solid,
+                (min_edge, longest, 1.5),
             )
             axes = direction_field(x, strands, exposure)
             event.update(
@@ -340,6 +446,10 @@ def optimize(
             print(event, flush=True)
         with torch.no_grad():
             i = strands.edge
+            if warm is not None and step == min(32, interval - 1) and step > 0:
+                axes = direction_field(x, strands, exposure)
+            if field is not None and step % interval == 0:
+                measured = measured_axes(x, strands, field)
             if step % 100 == 0 or step % interval == 0:
                 mip = mip_filter(x[i], x[i + 1], cameras, shape)
             if step % 10 == 0 or step % interval == 0:
@@ -350,7 +460,7 @@ def optimize(
                 if failed.any():
                     raise ValueError("Unresolved initial SDF projection")
         solver.zero_grad(set_to_none=True)
-        solver.param_groups[0]["lr"] = lr * (0.1 ** (step / max(steps - 1, 1)))
+        solver.param_groups[0]["lr"] = lr * (0.1 ** (step / max(decay_steps - 1, 1)))
         image, away, rgb = render(
             x, strands, view, sh, controls, base, mip, (l, f), kernel
         )
@@ -363,16 +473,17 @@ def optimize(
         cov = coverage(alpha, matte)
         angle = angular_loss(image, view["axis"], view["weight"])
         turn = scale_turn(x, strands, 0.265)
-        direct = (
-            field_loss(x[i + 1] - x[i], axes) if axes is not None else x.new_zeros(())
-        )
+        dx = x[i + 1] - x[i]
+        direct = field_loss(dx, axes) if axes is not None else x.new_zeros(())
+        if measured is not None:
+            direct = direct + 0.85 * field_loss(dx, measured)
         loss = (
             photo
             + 10 * cov
-            + 10 * away
-            + 0.08 * angle
-            + 0.00195 * turn
-            + 0.0047 * direct
+            + 3 * away
+            + angle_weight * angle
+            + turn_weight * turn
+            + direction_weight * direct
         )
         loss.backward()
         with torch.no_grad():
@@ -389,6 +500,7 @@ def optimize(
             x.grad[strands.root] = 0
             before = x.clone()
             solver.step()
+            controls[:, :, 3].clamp_(-6.0, 5.0)
             x[strands.root] = roots
             d, n, failed = project_solid(x, solid, margin, strands.root)
             failed |= (x - before).norm(dim=1) > 3
@@ -430,25 +542,13 @@ def optimize(
                     flush=True,
                 )
                 steps_log.clear()
+            if snapshot is not None and step + 1 < steps and (step + 1) % snapshot == 0:
+                from pathlib import Path
 
-    def array(v):
-        return v.detach().cpu().numpy()
+                path = Path(out)
+                store_graph(path.with_name(f"{path.stem}-{step + 1}.npz"))
 
-    if not torch.equal(x[strands.root], roots):
-        raise RuntimeError("Follicle displacement")
-    _, _, arc = arc_controls(x.detach(), strands, knots)
-    np.savez(
-        out,
-        ids=ids,
-        points=array(x),
-        owner=array(strands.owner),
-        u=array(u),
-        seed=initial,
-        controls=array(controls),
-        sh=array(sh),
-        proxy=array(proxy),
-        arc=array(arc),
-    )
+    store_graph(out)
     return {
         "count": count,
         "stations": stations,
@@ -460,6 +560,12 @@ def optimize(
         "shape": shape,
         "rollbacks": rollback,
         "views": len(views),
+        "visits": visits.tolist(),
+        "weights": {
+            "angle": angle_weight,
+            "direction": direction_weight,
+            "turn": turn_weight,
+        },
         "elapsed": time.perf_counter() - started,
     }
 
@@ -512,67 +618,34 @@ def recover(model, stations):
     )
 
 
-def apply_fit(data, model, host, *, sharing=0.72, smoothing=1.15):
-    """Update existing fibers, optionally sharing only local, compatible residuals.
-
-    No additional strands are generated here. Preserve roots and physical
-    radii bounds. Angular SH terms belong only to the splat appearance model.
-    """
-    from scipy.ndimage import gaussian_filter1d
-    from scipy.spatial import cKDTree
-
-    from .path_flux import arc, ease
-
-    p = data["points"]
-    active = model["ids"]
-    if not np.array_equal(model["seed"][:, 0], p[active, 0]):
-        raise ValueError("Direct graph and root binding disagree")
-    s = p.shape[1]
-    delta, fraction, controls, report = recover(model, s)
-    # Match measured path signatures, so opposing locks sharing a follicle
-    # neighbourhood cannot exchange their displacement.
-    signature = p[:, np.linspace(0, s - 1, 6, dtype=int)].reshape(len(p), -1)
-    distance, donor = cKDTree(signature[active]).query(signature, workers=6)
-    w = sharing * np.exp(-0.5 * (distance / 18) ** 2)
-    w[active] = 1.0
-    donor[active] = np.arange(len(active))
-    direct = np.zeros(len(p), bool)
-    direct[active] = True
-    proposal = np.empty_like(p)
-    change = np.empty_like(data["radii"])
-    t = np.linspace(0, 1, s)
-    for rows in np.array_split(np.arange(len(p)), max(1, len(p) // 4096)):
-        ix = donor[rows]
-        source = p[rows]
-        # Topology surgery belongs to the fitted fiber alone. Adjacent
-        # qualified fibers receive the smooth component of its motion.
-        end = np.where(direct[rows], fraction[ix], 1.0)
-        u = end[:, None] * t
-        raw = samples(source, u)
-        residual = gaussian_filter1d(delta[ix], smoothing, axis=1)
-        gated = w[rows, None] * ease(arc(source) / 6.0)
-        gated *= np.where(direct[rows, None], 1.0, ease((1 - t) * 4))
-        gated *= np.where((~direct[rows, None]) & (fraction[ix, None] < 0.85), 0.0, 1.0)
-        proposal[rows] = raw + gated[..., None] * residual
-        alpha = samples(controls[ix, :, 3:4], u)[..., 0]
-        change[rows] = 1 - w[rows, None] * 0.84 * (1 - (alpha / 0.58).clip(0, 1) ** 0.5)
-    proposal[:, 0] = p[:, 0]
-    radii = data["radii"] * change
-    allowed = ~host.bad(proposal, radii, data["host"])
-    p[allowed] = proposal[allowed]
-    data["radii"][allowed] = radii[allowed]
-    # Use only relative diffuse colour. Neither camera-direction coefficients
-    # nor the tone of the proxy should enter the physical hair shader.
-    tone = controls[:, :, :3].mean(1)
-    ratio = (tone / np.median(tone, axis=0).clip(0.01)).clip(0.5, 1.55)
-    for key in ("colors", "root_colors", "tip_colors"):
-        if key in data:
-            data[key] *= 1 + 0.48 * w[:, None] * (ratio[donor] - 1.0)
-    report.update(
-        accepted=int(allowed.sum()),
-        active_accepted=int(allowed[active].sum()),
-        reverted=int((~allowed).sum()),
-        trimmed=int((allowed[active] & (fraction < 1)).sum()),
-        extended=int((allowed[active] & (fraction > 1)).sum()),
+def fit_schedule(
+    data, views, volume, solid, n_cells, out, *, steps, freeze_steps=0, **opts
+):
+    """End long runs with complete epochs at fixed topology and fresh Adam state."""
+    args = (data, views, volume, solid, n_cells)
+    if not freeze_steps:
+        return optimize(*args, out, steps=steps, **opts)
+    if (
+        not 0 < freeze_steps < steps
+        or (steps - freeze_steps) % len(views)
+        or freeze_steps % len(views)
+    ):
+        raise ValueError("Fixed-topology phase needs complete epochs")
+    first = steps - freeze_steps
+    path = out.with_name(out.stem + "-adaptive.npz")
+    adaptive = optimize(*args, path, steps=first, decay_steps=steps, **opts)
+    if torch.device(opts.get("device", "cuda")).type == "cuda":
+        torch.cuda.empty_cache()
+    fine = dict(
+        opts, lr=opts.get("lr", 0.018) * (0.0032 / 0.018), interval=freeze_steps
     )
-    return report
+    with np.load(path) as model:
+        fixed = optimize(*args, out, steps=freeze_steps, warm=dict(model), **fine)
+    return {
+        "steps": steps,
+        "count": fixed["count"],
+        "elapsed": adaptive["elapsed"] + fixed["elapsed"],
+        "visits": (np.array(adaptive["visits"]) + fixed["visits"]).tolist(),
+        "adaptive": adaptive,
+        "fixed": fixed,
+    }

@@ -485,7 +485,7 @@ def layers(host, g, field, rng, share=0.24, *, interior=None):
     return {"proposed": len(take), "accepted": int((~bad).sum())}
 
 
-def close_layers(host, g, field):
+def close_layers(host, g, field, *, staggered=False):
     """Relax sparse depth intervals behind a neck without changing the outline.
 
     Sample transverse cuts from the actual bust to robust shell depth. Transfer
@@ -495,11 +495,15 @@ def close_layers(host, g, field):
     width = host.width
     p = g["points"]
     x0, _, z0 = host.center
-    x = x0 + width * 0.04 * np.arange(-8, 9)
+    # A second, offset lattice fills cavities between pencils when each
+    # movable line carries several physical members.
+    x = x0 + width * 0.04 * (np.arange(-8, 9) + (0.5 if staggered else 0.0))
     taken = np.zeros(len(p), bool)
     requests = []
     for y in np.arange(
-        host.bottom + 0.19 * width, host.height - 0.35 * width, 0.09 * width
+        host.bottom + (0.235 if staggered else 0.19) * width,
+        host.height - 0.35 * width,
+        0.09 * width,
     ):
         rows, q = crossing(p, y)
         if len(rows) < 128:
@@ -521,19 +525,21 @@ def close_layers(host, g, field):
             idx = np.flatnonzero(
                 (abs(q[:, 0] - mid) < 0.02 * width) & (q[:, 2] > wall[col])
             )
-            if len(idx) < 140:
+            if len(idx) < (66 if staggered else 140):
                 continue
             depth = (q[idx, 2] - wall[col]) / span
             bin_id = np.floor(depth * 12).astype(int)
             levels = np.bincount(bin_id, minlength=12)
-            floor = min(16, len(idx) // 30)
+            floor = min(12, len(idx) // 20) if staggered else min(16, len(idx) // 30)
             for k in np.argsort(levels[:12]):
                 amount = floor - levels[k]
                 if amount <= 0:
                     break
                 # Move only from overfilled intervals. Leave the silhouette fixed.
                 pool = np.flatnonzero(
-                    (levels[bin_id] > 3 * floor) & (depth < 1.0) & (~taken[rows[idx]])
+                    (levels[bin_id] > (1.6 if staggered else 3) * floor)
+                    & (depth < 1.0)
+                    & (~taken[rows[idx]])
                 )
                 goal = (k + 0.5) / 12
                 pool = pool[np.argsort(abs(depth[pool] - goal))[:amount]]
@@ -541,7 +547,7 @@ def close_layers(host, g, field):
                     pool, np.linspace(-0.028, 0.028, len(pool)), strict=True
                 ):
                     shift = (goal + u - depth[j]) * span
-                    if abs(shift) > 0.15 * width:
+                    if abs(shift) > (0.29 if staggered else 0.15) * width:
                         continue
                     row = rows[idx[j]]
                     taken[row] = True

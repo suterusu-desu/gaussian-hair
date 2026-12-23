@@ -1,12 +1,67 @@
 """Separate real shafts in a curvilinear crown chart without moving follicles."""
 
+import itertools
+
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
 from .path_flux import arc, ease
 
 
-def arch(host, p, scale, phase):
+def crown_crests(host, field, scale):
+    """Find ridge centers in the photographed crown shell, along each bank.
+
+    Remove broad lighting changes from the radial envelope and log intensity.
+    Only use this signal for geometry, never as a multiplier on pigment.
+    """
+    from scipy.signal import find_peaks
+
+    if field is None:
+        return None
+    x = host.side(field["x"]) / scale
+    y = (field["x"][:, 1] - host.centers[:, 1].min()) / scale - 90.0
+    z = (field["x"][:, 2] - host.part[0, 0] - 0.58 * np.ptp(host.part[:, 0])) / scale
+    u = np.arctan2(z, -y) * 90 + 0.23 * abs(x)
+    r = np.hypot(y, z)
+    shade = (
+        np.log(0.035 + field["rgb"].mean(1).clip(0, 1))
+        if "rgb" in field
+        else np.zeros(len(x))
+    )
+    profiles = []
+    bins = np.arange(-150.0, 101.0)
+    for side in (-1, 1):
+        use = (x * side > 5) & (x * side < 42) & (r > 70) & (r < 125) & (y < 10)
+        weights = field["opacity"][use].reshape(-1).clip(0, 1) * np.exp(
+            (r[use] - 90) / 9
+        )
+
+        def avg(signal, use=use, weights=weights):
+            def hist(w):
+                return gaussian_filter1d(
+                    np.histogram(u[use], bins, weights=w)[0].astype(float), 1.55
+                )
+
+            return hist(weights * signal[use]) / hist(weights).clip(1.0e-8)
+
+        signal = avg(shade) + 0.025 * (avg(r) - 90)
+        contrast = signal - gaussian_filter1d(signal, 6)
+        peaks = find_peaks(contrast, distance=6, prominence=0.006)[0]
+        if len(peaks) < 3:
+            return None
+        centers = bins[peaks] + 0.5
+        # Subdivide only long unsupported intervals. Measured minima
+        # determine width independently of the distance to the next crest.
+        grid = [centers[0]]
+        for a, b in itertools.pairwise(centers):
+            grid.extend(np.linspace(a, b, 1 + max(1, round((b - a) / 11)))[1:])
+        grid = np.asarray(grid)
+        widths = np.clip(0.66 * np.gradient(grid), 4, 9)
+        profiles.append((grid, widths))
+    return profiles
+
+
+def arch(host, p, scale, phase, profiles=None):
     """Warp the near shaft into two banks. Leave the whorl and fall free."""
     q = p / scale
     a = arc(q)
@@ -40,13 +95,14 @@ def arch(host, p, scale, phase):
     r = np.hypot(dy, dz).clip(1)
     lateral = abs(x + delta[..., 0])
     u = np.arctan2(dz, -dy) * 90 + 0.23 * lateral
-    ridges = np.arange(-144, 88, 13.0)
-    rng = np.random.default_rng(17)
+    if profiles is None:
+        return delta * scale
     target = np.zeros_like(u)
-    for bank in (-1, 1):
-        grid = ridges + rng.uniform(-2.3, 2.3, len(ridges))
+    width = np.zeros_like(u)
+    for bank, (grid, span) in zip((-1, 1), profiles, strict=True):
         ids = np.searchsorted((grid[1:] + grid[:-1]) * 0.5, u)
         target = np.where(sign == bank, grid[ids], target)
+        width = np.where(sign == bank, span[ids], width)
     offset = (target - u).clip(-8, 8)
     envelope = (
         ease((86 - lateral) / 42)
@@ -55,15 +111,17 @@ def arch(host, p, scale, phase):
         * ease(a / 13)
     )
     envelope *= ease((125 - y) / 42)
-    crest = np.exp(-0.5 * (offset / 3.9) ** 2)
-    lift = (5.15 * crest - 1.5) * envelope
-    comb = 0.59 * offset * envelope
+    crest = np.exp(-0.5 * (offset / (0.46 * width)) ** 2)
+    # Keep the photographed broad wave. Narrow crests only displace
+    # a small component transverse to it.
+    lift = (3.1 * crest - 1.05) * envelope
+    comb = 0.33 * offset * envelope
     delta[..., 1] += (lift * dy + comb * dz) / r
     delta[..., 2] += (lift * dz - comb * dy) / r
     return delta * scale
 
 
-def separate(host, g, seed=17):
+def separate(host, g, seed=17, *, field=None):
     """Style-dependent separation in mm. Reject the complete invalid trajectory."""
     p = g["points"]
     scale = host.width / 146.0
@@ -74,6 +132,7 @@ def separate(host, g, seed=17):
     phase = rng.random((len(p), 1))
     front = host.part[0, 0]
     crown = host.centers[:, 1].min()
+    profiles = crown_crests(host, field, scale) if long else None
     if long:
         ids = np.flatnonzero(
             (p[:, 0, 1] < crown + 105 * scale) & (p[:, 0, 2] < host.part[-1, 0])
@@ -101,7 +160,7 @@ def separate(host, g, seed=17):
         dist = arc(a) / scale
         off = host.side(a) / scale
         if long:
-            delta = arch(host, a, scale, phase[sl])
+            delta = arch(host, a, scale, phase[sl], profiles)
         else:
             # Keep some strands close to the scalp across a deep slit. Separate
             # outer locks coherently per family, with fine peripheral exceptions.
@@ -189,306 +248,313 @@ def separate(host, g, seed=17):
         g["radii"] *= 1 - (weight[:, None] * (0.18 + 0.35 * phase)) * ease(
             (42 - arc(p) / scale) / 29
         )
-    return {"bank_sweep": bool(long), "tested": len(ids), "accepted": accepted}
+    return {
+        "bank_sweep": bool(long),
+        "tested": len(ids),
+        "accepted": accepted,
+        "crests": [{"center": c.tolist(), "width": w.tolist()} for c, w in profiles]
+        if profiles
+        else [],
+    }
 
 
-def equalize_part(host, p, scale):
-    """Match near-shaft density along the scalp, including steep regions.
-
-    Count non-root stations in meridian strips. Invert each strip's cumulative
-    distribution to move a thin layer inward at a hole or outward at a plug.
-    The foreground is allowed to fan wider than the crown.
-    """
-    from scipy.ndimage import gaussian_filter, map_coordinates
-
-    extent = np.ptp(host.part[:, 0]) / scale
-    y0 = host.centers[:, 1].min() / scale
-    z0 = host.part[0, 0] / scale
-    a = p[:, : min(p.shape[1], 34)]
-    side = host.side(a) / scale
-    y = a[..., 1] / scale - y0
-    z = a[..., 2] / scale - z0
-    strip = (z - y + extent * 0.5) * 0.7071
-    # Use millimetres rather than a fixed number of stations.
-    ds = np.linalg.norm(np.diff(a, axis=1), axis=-1).clip(0, 6) / scale
-    abscissa = np.arange(-40, 121, 3.0)
-    width = np.arange(0, 25, 0.5)
-    h = np.histogram2d(
-        strip[:, 1:].ravel(),
-        abs(side[:, 1:]).ravel(),
-        bins=(abscissa, width),
-        weights=ds.ravel(),
-    )[0]
-    h = gaussian_filter(h, (1.08, 0.85))
-    cum = h.cumsum(1)
-    middle = (abscissa[:-1] + abscissa[1:]) * 0.5
-    normal = np.median(cum[(middle > 10) & (middle < 75), 15])
-    if normal < 1:
-        return
-    x = width[1:] - 0.25
-    # Match a recessed channel with density increasing smoothly into banks.
-    curve = normal * (0.016 * x + 0.014 * x * x)
-    warp = np.array([np.interp(c, curve, x) - x for c in cum])
-    warp = gaussian_filter(warp.clip(-6, 6), (0.7, 2))
-    diff = map_coordinates(
-        warp, [(strip - middle[0]) / 3, (abs(side) - 0.25) * 2], order=1, mode="nearest"
-    )
-    amount = (
-        ease((17 - abs(side)) / 8) * ease((103 - strip) / 30) * ease((strip + 9) / 22)
-    )
-    # Relax the forehead fan into a widening opening at the lower rim.
-    diff += ease((32 - strip) / 31) * ease((17 - abs(side)) / 14) * 4.0
-    shift = diff * np.tanh(side / 0.9) * amount
-    move = gaussian_filter1d(shift, 0.68, axis=1) * ease(arc(a) / (3.5 * scale))
-    move *= ease((a.shape[1] - 1 - np.arange(a.shape[1])) / 6.0)
-    a[..., 0] += scale * move
+def part_roots(host, points):
+    root = points[:, 0]
+    side = host.side(root)
+    eligible = (abs(side) < 0.08 * host.width) & (root[:, 1] < host.center[1])
+    return eligible & (root[:, 2] >= host.part[0, 0]) & (root[:, 2] <= host.part[-1, 0])
 
 
-def collect(host, g, graph, original, seed=198):
-    """Comb short fibers toward neighboring fitted locks, preserving free tips."""
-    from scipy.spatial import cKDTree
-
-    from .strand_binding import unit
-
-    p = g["points"]
-    scale = host.width / 146.0
-    long = np.median(np.linalg.norm(p[:, -1] - p[:, 0], axis=1)) > host.width
-    rng = np.random.default_rng(seed)
-    q = p.copy()
-    if long:
-        equalize_part(host, q, scale)
-    else:
-        # Select exposed, photographically supported centerlines by their
-        # fitted optical mass. Use only real shafts as attractors.
-        from scipy.special import expit
-
-        strength = expit(graph["controls"][..., 3]).mean(1)
-        weight = strength**2
-        picks = graph["ids"][
-            rng.choice(
-                len(strength),
-                min(740, len(strength)),
-                replace=False,
-                p=weight / weight.sum(),
-            )
-        ]
-        paths = p[picks]
-        guide = gaussian_filter1d(paths, 1.2, axis=1)
-        bend = guide - gaussian_filter1d(guide, 5.7, axis=1)
-        lift = (
-            1.05 * bend / np.maximum(1, np.linalg.norm(bend, axis=2, keepdims=True) / 2)
-        )
-        attractor = (guide + lift).reshape(-1, 3)
-        direction = unit(np.gradient(guide, axis=1)).reshape(-1, 3)
-        tree = cKDTree(guide.reshape(-1, 3))
-        _, family = np.unique(g["parent"], return_inverse=True)
-        # A small lock can lift together without turning into a uniform halo.
-        release = rng.random(family.max() + 1)[family]
-        loose = (release < 0.009) | g["wisp"].astype(bool)
-        center = host.center
-        for rows in np.array_split(np.arange(len(p)), max(1, len(p) // 4096)):
-            a = p[rows]
-            tang = unit(np.gradient(a, axis=1))
-            dist = arc(a) / scale
-            d, k = tree.query(a, k=4, workers=6)
-            score = (tang[:, :, None] * direction[k]).sum(-1)
-            idx = (d + 8 * (1 - score)).argmin(2)
-            match = np.take_along_axis(k, idx[..., None], axis=2)[..., 0]
-            agree = (direction[match] * tang).sum(2)
-            move = attractor[match] - a
-            move -= tang * (tang * move).sum(2, keepdims=True)
-            gain = ease((agree - 0.5) / 0.37) * ease(
-                (12 - np.linalg.norm(move, axis=2) / scale) / 7
-            )
-            move = gaussian_filter1d(move * gain[..., None], 5.0, axis=1)
-            move *= 0.47 * ease(dist / 21)[..., None]
-            # Open up existing outer curls and let occasional tips depart
-            # in their measured normal planes.
-            radial = unit(a - center)
-            radial -= tang * (tang * radial).sum(2, keepdims=True)
-            free = loose[rows]
-            strength = (4 + 5 * release[rows, None]) * ease(dist / 52)
-            move[free] = (
-                gaussian_filter1d(radial * strength[..., None], 7, axis=1) * scale
-            )[free]
-            q[rows] += move * ease(dist / 7)[..., None]
-            g["radii"][rows] *= np.where(free[:, None], 0.76, 0.99)
-    invalid = host.bad(q, g["radii"], g["host"])
-    p[~invalid] = q[~invalid]
-    if invalid.any():
-        ix = np.flatnonzero(invalid)
-        still = host.bad(p[ix], g["radii"][ix], g["host"][ix])
-        p[ix[still]] = original[ix[still]]
-    return {"accepted": int((~invalid).sum()), "fallback": int(invalid.sum())}
-
-
-def underlayer(host, g, seed=442):
-    """Bend some proximal tangents across under-supported part intervals."""
-    p = g["points"]
-    scale = host.width / 146.0
-    start = host.part[0, 0]
-    top = host.centers[:, 1].min()
-    radius = host.width * 0.56
-    center = np.array([top + radius, start + radius])
-
-    def meridian(x):
-        y, z = np.moveaxis(x[..., 1:] - center, -1, 0)
-        return np.arctan2(z, -y) * radius / scale
-
-    root = host.side(p[:, 0]) / scale
-    compact = (abs(root) < 24) & (p[:, 0, 1] < top + 80 * scale)
-    index = np.flatnonzero(compact)
-    if not len(index):
-        return {"attempted": 0, "accepted": 0}
-    a = p[index, : min(10, p.shape[1])]
-    # Estimate interior support from shafts only. An abundance of seated
-    # roots with strictly outward tangents can conceal a large bare patch.
-    s = meridian(a)
-    side = host.side(a) / scale
-    edges = np.arange(-160, 86, 2.0)
-    valid = abs(side[:, 1:]) < 4
-    density = gaussian_filter1d(
-        np.histogram(s[:, 1:][valid], edges)[0].astype(float), 1.65
-    )
-    target = np.percentile(density[density > 0], 55) if density.any() else 1.0
-    level = np.interp(s[:, 0], edges[1:] - 1, density) / target
-    rng = np.random.default_rng(seed)
-    prob = (
-        ease((0.55 - level) / 0.4)
-        * ease((13 - abs(root[index])) / 7)
-        * ease((s[:, 0] + 77) / 24)
-    )
-    use = rng.random(len(a)) < 0.72 * prob
-    ids = index[use]
-    if not len(ids):
-        return {"attempted": 0, "accepted": 0}
-    q = p[ids].copy()
-    n = host.normals(g["host"][ids])
-    d = np.diff(q[:, :2], axis=1)[:, 0]
-    toward = np.sign(host.side(q[:, 1]))
-    # Draw staggered, short arcs in the root's own tangent plane. Spread
-    # compensation over several edges to preserve the length and turn gates.
-    delta = -(np.abs(d[:, 0]) + 0.6 + rng.random(len(ids)) * 3.6) * toward
-    vec = np.zeros_like(n)
-    vec[:, 0] = delta
-    vec += n * (rng.uniform(1.9, 4.1, len(ids)) - (vec * n).sum(1))[:, None]
-    k = min(8, q.shape[1] - 1)
-    q[:, 1 : k + 1] += (
-        vec[:, None, :] * (1 - ease(np.arange(k) / (k - 1)))[None, :, None]
-    )
-    q[:, 1:k] = 0.66 * q[:, 1:k] + 0.17 * (q[:, : k - 1] + q[:, 2 : k + 1])
-    good = ~host.bad(q, g["radii"][ids], g["host"][ids])
-    p[ids[good]] = q[good]
-    # Keep a continuously fine edge in dense areas. Taper only locally
-    # around crossing segments, leaving the shafts at physical width.
-    for chunk in np.array_split(index, max(len(index) // 4096, 1)):
-        shaft = p[chunk, : min(22, p.shape[1])]
-        u = meridian(shaft)
-        density_ratio = np.interp(u, edges[1:] - 1, density) / target
-        feather = (
-            ease((density_ratio - 0.17) / 0.68)
-            * ease((u + 112) / 30)
-            * ease((35 - u) / 33)
-        )
-        x = abs(host.side(shaft)) / scale
-        feather *= ease((5 - x) / 3.8)
-        g["radii"][chunk, : shaft.shape[1]] *= 1 - 0.6 * gaussian_filter1d(
-            feather, 0.6, axis=1
-        )
-    return {"attempted": len(ids), "accepted": int(good.sum())}
-
-
-def sweep(host, g):
-    """Round the fan above the forehead while preserving tangential flow."""
-    p = g["points"]
-    scale = host.width / 146.0
-    front = host.part[0, 0]
-    crown = host.centers[:, 1].min()
-    rows = np.flatnonzero(
-        (p[:, 0, 2] < front + scale * 88) & (p[:, 0, 1] < crown + 84 * scale)
-    )
+def launch(host, data, seed=71):
+    """Set a shallow Darboux departure on the existing bank, retaining roots."""
+    p = data["points"]
+    rows = np.flatnonzero(part_roots(host, p))
+    if not len(rows):
+        return {"corrected": 0}
     q = p[rows].copy()
-    k = min(42, q.shape[1])
-    a = q[:, :k]
-    x = host.side(a) / scale
-    z = (a[..., 2] - front) / scale
-    h = (a[..., 1] - crown) / scale
-    d = arc(a) / scale
-    taper = ease((k - 1 - np.arange(k)) / 9)
-    fan = ease((36 - z) / 51) * ease((74 - abs(x)) / 50) * ease((97 - h) / 41)
-    weight = ease(d / 22) * taper * fan
-    shift = np.zeros_like(a)
-    shift[..., 0] = np.tanh(x / 9) * (6 + 4 * ease((10 - z) / 38))
-    shift[..., 1] = -4 + 7 * ease((abs(x) - 20) / 36)
-    shift[..., 2] = 12 * ease((6 - z) / 38)
-    adjust = scale * shift * weight[..., None]
-    adjust += 1.1 * fan[..., None] * (gaussian_filter1d(a, 3.5, axis=1) - a)
-    # Use a small amount of launch overlap at the hairline and allow
-    # bank width to follow its roots, with an open midline above it.
-    offset = 2.8 * np.tanh(x / 3) * ease((16 - abs(x)) / 12) * ease((44 - z) / 48)
-    adjust[..., 0] -= offset
-    a += gaussian_filter1d(adjust, 1.1, axis=1) * (taper * ease(d / 12))[..., None]
-    # Fair the departure while retaining the measured shaft outside the rim.
-    forward = ease((55 - z) / 55) * ease((64 - abs(x)) / 30)
-    a += (gaussian_filter1d(a, 2.3, axis=1) - a) * (taper * ease(d / 11) * forward)[
-        ..., None
-    ]
-    good = ~host.bad(q, g["radii"][rows], g["host"][rows])
-    p[rows[good]] = q[good]
-    return {"eligible": len(rows), "accepted": int(good.sum())}
-
-
-def filaments(host, g, graph, seed=54):
-    """Keep thin, softly returning tendrils outside compact curl families."""
-    from scipy.spatial import cKDTree
-    from scipy.special import expit
-
+    n = host.normals(data["host"][rows])
+    k = min(8, p.shape[1] - 1)
+    root = q[:, 0].copy()
+    sign = np.where(host.side(root) >= 0, 1.0, -1.0)
+    length = arc(q[:, : k + 1])
     from .strand_binding import unit
 
-    rng = np.random.default_rng(seed)
-    p = g["points"]
-    scale = host.width / 146.0
-    _, family = np.unique(g["parent"], return_inverse=True)
-    release = rng.random(family.max() + 1)
-    # Project fitted bundles to a soft ribbon core, reducing the opacity
-    # of intervening fibers without moving the photographed boundary.
-    prob = expit(graph["controls"][..., 3]).mean(1) ** 2
-    ids = graph["ids"][
-        rng.choice(len(prob), min(510, len(prob)), replace=False, p=prob / prob.sum())
+    # Estimate the outgoing slope outside the first compressed edge.
+    heading = unit(q[:, min(k, 4)] - root)
+    outward = np.zeros_like(n)
+    outward[:, 0] = sign
+    tangent = heading + 0.45 * outward
+    tangent[:, 0] = sign * np.maximum(0.32, sign * tangent[:, 0])
+    tangent = unit(tangent - (n * tangent).sum(1, keepdims=True) * n)
+    angle = np.deg2rad(np.random.default_rng(seed).uniform(20.8, 27.5, len(rows)))[
+        :, None
     ]
-    tree = cKDTree(p[ids].reshape(-1, 3))
-    for rows in np.array_split(np.arange(len(p)), max(1, len(p) // 4096)):
-        distance = tree.query(p[rows], workers=6)[0] / scale
-        weight = gaussian_filter1d(ease((distance - 1.6) / 4.0), 3, axis=1)
-        g["radii"][rows] *= 1 - 0.19 * weight
-        contrast = 0.62 + 0.54 * (1 - weight.mean(1))
-        for key in ("colors", "root_colors"):
-            if key in g:
-                g[key][rows] *= contrast[:, None]
-    # Isolated groups follow their own bend beyond the outer surface, then
-    # turn back toward the head along the observed final tangent.
-    roots = p[:, 0]
-    eligible = (roots[:, 2] > host.part[0, 0] + scale * 14) | (
-        abs(roots[:, 0] - host.center[0]) > host.width * 0.24
+    direction = tangent * np.cos(angle) + n * np.sin(angle)
+    scale = host.width / 146
+    run = length[:, 1:].clip(max=18 * scale)
+    desired = root[:, None] + direction[:, None] * run[..., None]
+    weight = ease(
+        (length[:, [-1]] - length[:, 1:])
+        / (length[:, [-1]] - length[:, [1]]).clip(1.0e-5)
     )
-    ix = np.flatnonzero((release[family] < 0.0026) & eligible)
-    a = p[ix]
-    if not len(a):
-        return {"attempted": 0, "accepted": 0}
-    d = arc(a)
-    t = d / d[:, [-1]]
-    radial = unit(a - host.center)
-    tangent = unit(np.gradient(a, axis=1))
-    normal = radial - tangent * (tangent * radial).sum(-1, keepdims=True)
-    lift = gaussian_filter1d(normal, 6, axis=1)
-    bend = gaussian_filter1d(a, 2, axis=1) - gaussian_filter1d(a, 7, axis=1)
-    wave = 12 * scale * lift + 1.3 * bend
-    q = (
-        a
-        + wave
-        * (ease(t / 0.84) * ease((1.12 - t) / 0.29) * ease(d / (48 * scale)))[..., None]
-    ).astype("f4")
-    good = ~host.bad(q, g["radii"][ix], g["host"][ix])
-    p[ix[good]] = q[good]
-    g["radii"][ix[good]] *= 0.70
-    return {"attempted": len(ix), "accepted": int(good.sum())}
+    weight *= ease((23 * scale - length[:, 1:]) / (17 * scale))
+    weight[:, 0] = 1
+    q[:, 1 : k + 1] += (desired - q[:, 1 : k + 1]) * weight[..., None]
+    # Do not fold a returning shaft back through the center to meet an
+    # unrelated bank. Crossing candidates are filtered before sampling.
+    good = ~host.bad(q, data["radii"][rows], data["host"][rows])
+    p[rows[good]] = q[good]
+    return {"tested": len(rows), "corrected": int(good.sum())}
+
+
+def outward(host, p):
+    """Reject root-side switches inside the proximal bank."""
+    rows = np.flatnonzero(part_roots(host, p))
+    path = p[rows]
+    side = host.side(path)
+    crossed = (side * side[:, [0]] < 0) & (arc(path) <= 0.18 * host.width)
+    keep = np.ones(len(p), bool)
+    keep[rows[crossed.any(1)]] = False
+    return keep
+
+
+def choose_banks(host, data):
+    """Sample the seam from naturally outward-going paths on each side."""
+    keep = outward(host, data["points"])
+    return {k: a[keep] for k, a in data.items()}
+
+
+def seam_support(host, g, seed=348):
+    """Stagger diagonal root fans in thin sections, with no part underpasses."""
+    from .fiber_families import hairpins
+    from .strand_binding import unit
+
+    rows = np.flatnonzero(part_roots(host, g["points"]))
+    if not len(rows):
+        return {"accepted": 0}
+    p = g["points"][rows]
+    r = g["radii"][rows].copy()
+    scale = host.width / 146
+    root = p[:, 0]
+    x = host.side(root) / scale
+    z = (root[:, 2] - host.part[0, 0]) / scale
+    sign = np.where(x >= 0, 1.0, -1.0)
+    # A subset of follicles turns along the part before fanning away.
+    # Use a wider fan at the hairline and a tighter one around the whorl.
+    rng = np.random.default_rng(seed)
+    k = min(p.shape[1], 11)
+    dist = arc(p[:, :k]) / scale
+    w = ease((6 - abs(x)) / 4.5) * ease((z - 5) / 24)
+    n = host.normals(g["host"][rows])
+    tangent = np.zeros_like(n)
+    tangent[:, 0] = sign * rng.uniform(0.04, 0.38, len(p))
+    tangent[:, 2] = np.where(rng.random(len(p)) < 0.5, -1, 1)
+    tangent = unit(tangent - (tangent * n).sum(1, keepdims=True) * n)
+    direction = unit(p[:, 1] - root)
+    angle = np.deg2rad(rng.uniform(21, 27, len(p)))[:, None]
+    along = tangent * np.cos(angle) + n * np.sin(angle)
+    strength = w * rng.uniform(0.20, 1.15, len(p)).clip(0, 1)
+    delta = along - direction
+    feather = ease((17 - dist) / 13) * ease((dist[:, [-1]] - dist) / 7)
+    proposal = p.copy()
+    proposal[:, :k] += (
+        scale * (dist * strength[:, None] * feather)[..., None] * delta[:, None]
+    )
+    # Re-establish the selected departure angle after changing azimuth.
+    first = proposal[:, 1] - root
+    axis = unit(first - n * (first * n).sum(1, keepdims=True))
+    proposal[:, 1] = root + np.linalg.norm(first, axis=1, keepdims=True) * (
+        axis * np.cos(angle) + n * np.sin(angle)
+    )
+    side = host.side(proposal[:, :k]) * sign[:, None]
+    proposal[:, 1:k, 0] += sign[:, None] * np.maximum(0.08 * scale - side[:, 1:], 0)
+    # Restore proximal density up to the lock's own physical radius.
+    shaft = np.percentile(r, 65, axis=1)
+    gain = ease((9 - abs(x)) / 6) * ease((z - 3) / 22)
+    r[:, :k] += (
+        gain[:, None] * ease((15 - dist) / 9) * np.maximum(shaft[:, None] - r[:, :k], 0)
+    )
+    ok = ~host.bad(proposal, r, g["host"][rows]) & ~hairpins(proposal)
+    g["points"][rows[ok]] = proposal[ok]
+    g["radii"][rows[ok]] = r[ok]
+    return {"tested": len(rows), "accepted": int(ok.sum())}
+
+
+def curl_groups(host, g, seed=851):
+    """Group visible compact curls by tangent and bending plane.
+
+    Adjacent directions vote for the closest supported curl through each bend.
+    The destination axes come from the trained graph. Root and tip weights
+    preserve seating, free contours and low-density perimeter flyaways.
+    """
+    from scipy.spatial import cKDTree
+
+    from .fiber_families import hairpins
+    from .strand_binding import unit
+
+    p = g["points"]
+    s = host.width / 146
+    t = unit(np.gradient(p, axis=1))
+    rng = np.random.default_rng(seed)
+    active = (~g["wisp"]) & (g["support"] > 0.17)
+    candidates = np.flatnonzero(active)
+    if not len(candidates):
+        return {"accepted": 0}
+    weights = g["support"][candidates] ** 2
+    leaders = rng.choice(
+        candidates,
+        max(1, len(candidates) // 35),
+        replace=False,
+        p=weights / weights.sum(),
+    )
+    active[leaders] = False
+    rows = np.flatnonzero(active)
+    if not len(rows):
+        return {"accepted": 0}
+    centers = p[leaders].reshape(-1, 3) / s
+    axes = t[leaders].reshape(-1, 3)
+    tree = cKDTree(np.column_stack((centers, axes * 7)))
+    q = p[rows].copy()
+    # Align a window on each side of a fixed arc sample. Penalize lock
+    # changes during a bend by blurring the attraction over several mm.
+    for sl in np.array_split(np.arange(len(rows)), 1 + len(rows) // 3072):
+        a = q[sl] / s
+        u = t[rows[sl]]
+        dist, ix = tree.query(
+            np.concatenate([a[:, ::3], u[:, ::3] * 7], axis=2), workers=5
+        )
+        dx = centers[ix] - a[:, ::3]
+        tangents = u[:, ::3]
+        dx -= tangents * np.sum(dx * tangents, axis=2, keepdims=True)
+        w = ease((8.5 - dist) / 5)
+        pull = np.zeros_like(a)
+        pull[:, ::3] = w[..., None] * dx
+        length = arc(a)
+        width = 4.3 / np.median(np.diff(length, axis=1)).clip(0.65, 2.7)
+        shift = gaussian_filter1d(pull, width, axis=1) * 3
+        aim = ease(length / 14) * (0.55 + 0.45 * ease((length[:, [-1]] - length) / 9))
+        # Dense banks tolerate a stronger pull than sparse temple curls.
+        crown = ease((host.center[1] / s - a[..., 1] + 15) / 55)
+        q[sl] += s * (0.31 + 0.56 * crown)[..., None] * aim[..., None] * shift
+    ok = ~host.bad(q, g["radii"][rows], g["host"][rows]) & ~hairpins(q)
+    p[rows[ok]] = q[ok]
+    # Release a sparse subset on the perimeter along its own measured
+    # bend. Retain the tip tangent and the seated length, and avoid
+    # widening the part where it meets the hairline.
+    radial = unit(p - host.center)
+    lateral = np.abs(p[:, 0, 0] - host.center[0]) > 0.25 * host.width
+    edge = (p[:, 0, 2] > host.part[0, 0] + 15 * s) | lateral
+    ids = np.flatnonzero(edge & (rng.random(len(p)) < np.where(lateral, 0.012, 0.004)))
+    released = 0
+    if len(ids):
+        a = p[ids]
+        d = arc(a) / s
+        axis = unit(np.gradient(a, axis=1))
+        outward = radial[ids] - axis * np.sum(radial[ids] * axis, axis=2, keepdims=True)
+        bend = gaussian_filter1d(a, 1.7, axis=1) - gaussian_filter1d(a, 6.7, axis=1)
+        movement = 8 * s * gaussian_filter1d(outward, 5, axis=1) + 1.4 * bend
+        weight = ease(d / 46) * ease((d[:, [-1]] - d + 9) / 22)
+        trial = (a + movement * weight[..., None]).astype("f4")
+        good = ~host.bad(trial, g["radii"][ids], g["host"][ids]) & ~hairpins(trial)
+        p[ids[good]] = trial[good]
+        g["radii"][ids[good]] *= 0.69
+        g["wisp"][ids[good]] = True
+        released = int(good.sum())
+    return {
+        "tested": len(rows),
+        "leaders": len(leaders),
+        "accepted": int(ok.sum()),
+        "released": released,
+    }
+
+
+def lining(host, g, seed=137):
+    """Give the sparse seam a shallow, longitudinal layer of real shaft material.
+
+    Slide entire families together, preserving the center's bank and a
+    submillimeter channel. Reject the entire proposal on any invalid member.
+    """
+    from .fiber_families import family_index, hairpins
+    from .strand_binding import unit
+
+    rows, link = family_index(g)
+    p = g["points"]
+    s = host.width / 146
+    root = p[rows, 0]
+    z = (root[:, 2] - host.part[0, 0]) / np.ptp(host.part[:, 0])
+    side = host.side(root) / s
+    rng = np.random.default_rng(seed)
+    thin = ease((z - 0.06) / 0.22) * ease((0.88 - z) / 0.3)
+    bins = np.linspace(0, 1, 40)
+    count = gaussian_filter1d(
+        np.histogram(z[abs(side) < 8], bins)[0].astype(float), 1.3
+    )
+    density = np.interp(z, 0.5 * (bins[:-1] + bins[1:]), count)
+    low = ease(1 - density / max(1.0, np.percentile(count, 80)))
+    spread = (abs(side) < 6.5 + 8 * low) & (
+        rng.random(len(rows)) < thin * (0.5 + 0.38 * low)
+    )
+    inner = spread & (root[:, 1] < host.center[1])
+    # Loose, low forehead loops get their own outward direction.
+    fringe = (z < 0.28) & (abs(side) < 39) & (root[:, 1] < host.center[1])
+    work = np.flatnonzero(inner | fringe)
+    if not len(work):
+        return {"accepted": 0}
+    k = min(32, p.shape[1])
+    q = p[rows[work], :k]
+    n = host.normals(g["host"][rows[work]])
+    r = root[work]
+    sign = np.where(side[work] >= 0, 1.0, -1.0)
+    d = arc(q) / s
+    a = np.deg2rad(rng.uniform(21.5, 26.5, len(q)))
+    along = np.zeros_like(n)
+    along[:, 2] = np.where(rng.random(len(q)) < 0.5, -1.0, 1.0)
+    along[:, 0] = -sign * np.minimum(0.69, abs(side[work]) / 6.0)
+    tangent = unit(along - (along * n).sum(1, keepdims=True) * n)
+    v = tangent * np.cos(a)[:, None] + n * np.sin(a)[:, None]
+    path = r[:, None] + s * d[..., None] * v[:, None]
+    # Follow the measured meridian, including any lateral drift.
+    # Shingle a progressively wider strip of each sparse bank. Avoid
+    # concentrating every strand on one bright longitudinal ridge.
+    gap = rng.uniform(0.08, 0.93, len(q))
+    band = abs(side[work])
+    gap += rng.uniform(0.15, 0.85, len(q)) * np.maximum(band - 3, 0)
+    travel = np.maximum(8, 1.55 * (band - gap))
+    lateral = gap[:, None] + (band - gap)[:, None] * ease(1 - d / travel[:, None])
+    path[..., 0] += s * lateral * sign[:, None] - host.side(path)
+    offset = (path - q) * inner[work, None, None] * ease((26.0 - d) / 14.0)[..., None]
+    offset[:, 0] = 0
+    u = q + offset
+    x = host.side(u) / s
+    front = (u[..., 2] - host.part[0, 0]) / s
+    loose = ease((6 - front) / 22) * ease((27 - abs(x)) / 15) * ease((d - 6) / 16)
+    move = np.zeros_like(u)
+    move[..., 0] = sign[:, None] * loose * 14
+    move[..., 1] = -loose * 6
+    move[..., 2] = loose * 7
+    offset += gaussian_filter1d(move, 1.7, axis=1) * ease((d - 4) / 12)[..., None]
+    offset *= ease((d[:, [-1]] - d) / 10)[..., None]
+    offset[:, 0] = 0
+    changed = np.max(np.linalg.norm(offset, axis=2), axis=1) > 0.04
+    local = np.full(len(rows), -1)
+    local[work[changed]] = np.flatnonzero(changed)
+    members = np.flatnonzero(local[link] >= 0)
+    if not len(members):
+        return {"accepted": 0}
+    ids = local[link[members]]
+    trial = p[members].copy()
+    trial[:, :k] += offset[ids]
+    bad = host.bad(trial, g["radii"][members], g["host"][members]) | hairpins(trial)
+    bad |= ~outward(host, trial)
+    exit_angle = (
+        unit(trial[:, 1] - trial[:, 0]) * host.normals(g["host"][members])
+    ).sum(1)
+    bad |= inner[work[ids]] & ((exit_angle < 0.29) | (exit_angle > 0.55))
+    keep = np.bincount(ids[bad], minlength=len(q)) == 0
+    good = keep[ids]
+    p[members[good]] = trial[good]
+    return {
+        "families": int(changed.sum()),
+        "accepted": int((keep & changed).sum()),
+        "members": int(good.sum()),
+    }

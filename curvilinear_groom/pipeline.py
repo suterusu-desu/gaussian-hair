@@ -481,21 +481,30 @@ class Pipeline:
 
     def direct(self, *, fresh=False):
         """Fit connected fibers to original pixels, then qualify and drape."""
-        from .direct_fit import apply_fit, observations, optimize
+        from .direct_fit import fit_schedule, observations
+        from .fiber_families import families, parents
         from .path_flux import Host
+        from .photo_polish import polish
         from .refine import load_curves, save_curves
-        from .ribbons import collect, filaments, separate, sweep, underlayer
+        from .ribbons import (
+            choose_banks,
+            curl_groups,
+            launch,
+            lining,
+            seam_support,
+            separate,
+        )
         from .strand_fit import Solid
 
         if (self.root / "export").exists():
             raise FileExistsError("Preserve the exported groom in its current job")
         volume, s = self.surface()
         opts = dict(self.meta.get("direct", {}))
-        if self.device == "cpu" and opts.get("count", 20480) > 2048:
+        if self.device == "cpu" and opts.get("count", 42000) > 2048:
             raise ValueError(
                 "Use --device cuda for a native fit or request a small CPU count"
             )
-        rows = self.views(opts.pop("views", 96))
+        rows = self.views(opts.pop("views", len(self.train)))
         source = self.root / "groom.npz"
         free = self.root / "undraped.npz"
         stage = self.root / "direct"
@@ -515,26 +524,51 @@ class Pipeline:
             data = load_curves(seed)
         probe = self._probe()
         host = Host(s.v, s.t, s.eligible, s.t[~domain(self.mesh)[1]], s.part, probe)
-        original = data["points"].copy()
-        report = {"train": rows, "separation": separate(host, data)}
+        report = {"train": rows, "separation": separate(host, data, field=self.field())}
+        long = report["separation"]["bank_sweep"]
+        if long:
+            report["departure"] = launch(host, data)
+            data = choose_banks(host, data)
+        target = opts.pop("target", 102000 if long else 94800)
         solid = Solid(s.v, s.t, probe, 1.0, 10.0, resolution=256)
         views = observations(self.capture, s, rows)
         fitted = stage / "graph.npz"
-        opts.setdefault("stations", 52 if report["separation"]["bank_sweep"] else 32)
-        opts.setdefault("steps", 960)
-        report["optimization"] = optimize(
-            data, views, volume, solid, len(s.v), fitted, device=self.device, **opts
+        opts.setdefault("stations", 42 if long else 28)
+        opts.setdefault("steps", 4048 if long else 4116)
+        opts.setdefault("interval", 506 if long else 686)
+        if long and opts["steps"] >= 8 * len(rows) and opts["steps"] % len(rows) == 0:
+            opts.setdefault(
+                "freeze_steps", (opts["steps"] // (4 * len(rows))) * len(rows)
+            )
+        report["optimization"] = fit_schedule(
+            data,
+            views,
+            volume,
+            solid,
+            len(s.v),
+            fitted,
+            device=self.device,
+            field=self.measured(),
+            **opts,
         )
-        del views, solid
-        graph = load(fitted)
-        report["physical"] = apply_fit(data, graph, host)
-        report["locks"] = collect(host, data, graph, original)
-        if report["separation"]["bank_sweep"]:
-            report["support"] = underlayer(host, data)
-            report["fan"] = sweep(host, data)
+        del solid
+        centers, report["physical"] = parents(data, load(fitted), host, long=long)
+        del data
+        sample = [
+            views[i]
+            for i in np.linspace(0, len(views) - 1, min(len(views), 68), dtype=int)
+        ]
+        del views
+        report["polish"] = polish(host, centers, sample, strength=1.18)
+        if long:
+            report["seam"] = seam_support(host, centers)
+            centers = choose_banks(host, centers)
         else:
-            report["tendrils"] = filaments(host, data, graph)
-        del graph, original
+            report["curls"] = curl_groups(host, centers)
+        data, report["families"] = families(host, s, centers, target, banks=long)
+        del centers
+        if long:
+            report["lining"] = lining(host, data)
         save_curves(stage / "groom.npz", data)
         save(stage / "report.json", report)
         self.check(stage)
@@ -544,7 +578,7 @@ class Pipeline:
                 self.root / "undraped-check.json",
                 json.loads((stage / "check.json").read_text()),
             )
-            self.drape()
+            self.drape(sample)
         else:
             save_curves(source, data)
             save(
@@ -568,7 +602,7 @@ class Pipeline:
         s.v, s.t = v, t
         return s
 
-    def drape(self):
+    def drape(self, training=None):
         """Lay the photographed hair over the body the photographs leave out."""
         from .body import lay_over
         from .hair_groom import strand_shape
@@ -579,6 +613,29 @@ class Pipeline:
             raise FileExistsError("Preserve the exported groom in its current job")
         _, s = self.surface()
         data = load_curves(self.root / "undraped.npz")
+        grouped = "member" in data and "optimized_id" in data
+        if grouped:
+            from .direct_fit import observations
+            from .fiber_families import drape_family, family_index, hairpins, subset
+            from .photo_polish import polish
+
+            bound = data
+            rows, link = family_index(bound)
+            data = subset(bound, rows)
+            if training is None:
+                train = self.views(
+                    self.meta.get("direct", {}).get("views", len(self.train))
+                )
+                training = observations(
+                    self.capture,
+                    s,
+                    [
+                        train[i]
+                        for i in np.linspace(
+                            0, len(train) - 1, min(len(train), 68), dtype=int
+                        )
+                    ],
+                )
         options = dict(self.meta.get("drape", {}))
         start = options.pop("start_mm", float(s.v[:, 1].max()) - 12 * s.config.scale)
         s = self.standing(s)
@@ -603,6 +660,20 @@ class Pipeline:
                 )
                 report["depth_relaxation"] = close_layers(host, data, field)
             del host
+        if grouped:
+            from .path_flux import Host
+
+            host = Host(
+                s.v, s.t, s.eligible, np.empty((0, 3), int), s.part, self._probe()
+            )
+            if field is not None and "depth_relaxation" in report:
+                report["staggered"] = close_layers(host, data, field, staggered=True)
+            report["draped_slopes"] = polish(
+                host, data, training, strength=1.18, protect_mm=0.19 * host.width
+            )
+            drape_family(bound, data, rows, link)
+            data = bound
+            del host
         _, bad = strand_shape(data["points"])
         report["shape_rejected"] = int(bad.sum())
         hits, report["contacts"] = check(
@@ -614,6 +685,16 @@ class Pipeline:
             s.t,
         )
         good = ~(bad | hits.any(1))
+        if grouped:
+            good &= ~hairpins(data["points"])
+            good &= ~self._probe().query(
+                s.v * 0.001,
+                s.t,
+                data["points"][:, 1:] * 0.001,
+                data["radii"][:, 1:] * 0.001,
+                seated=False,
+            ).any(1)
+            good = (np.bincount(link[~good], minlength=len(rows)) == 0)[link]
         report["retained"] = int(good.sum())
         save_curves(self.root / "groom.npz", {k: a[good] for k, a in data.items()})
         save(self.root / "body.json", report)

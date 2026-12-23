@@ -195,6 +195,38 @@ def test_connected_direct_step_and_topology(tmp_path):
         np.testing.assert_array_equal(model["points"][starts], p[model["ids"], 0])
         delta, _, _, _ = recover(model, 7)
         assert np.isfinite(delta).all() and np.abs(delta).max() > 0
+        warm = dict(model)
+    opts = {
+        "device": "cpu",
+        "count": 3,
+        "steps": 2,
+        "interval": 2,
+        "stations": 7,
+        "knots": 3,
+        "warm": warm,
+    }
+    receipt = optimize(data, [view], Volume(), plane(), 1, out, **opts)
+    assert receipt["visits"] == [2] and not receipt["events"]
+    with np.load(out) as trained:
+        np.testing.assert_array_equal(trained["owner"], warm["owner"])
+        np.testing.assert_array_equal(trained["points"][starts], warm["points"][starts])
+    from curvilinear_groom.direct_fit import fit_schedule
+
+    budget = {
+        "device": "cpu",
+        "count": 3,
+        "steps": 4,
+        "freeze_steps": 2,
+        "interval": 2,
+        "stations": 7,
+        "knots": 3,
+    }
+    schedule = fit_schedule(data, [view], Volume(), plane(), 1, out, **budget)
+    assert schedule["visits"] == [4]
+    assert not schedule["fixed"]["events"]
+    warm["points"][0, 0] += 1
+    with pytest.raises(ValueError, match="roots"):
+        optimize(data, [view], Volume(), plane(), 1, out, **opts)
 
 
 def test_continuous_first_edge_contact_is_not_a_seating_exception():
