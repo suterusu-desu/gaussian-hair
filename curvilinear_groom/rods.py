@@ -5,7 +5,7 @@ from dataclasses import asdict
 import numpy as np
 
 from .config import domain
-from .direct_fit import observations
+from .direct_fit import photograph
 from .optical_depth import ScalpChart
 from .path_flux import Host
 from .refine import load_curves, save_curves
@@ -42,7 +42,16 @@ def reconstruct(
         raise ValueError("Use --device cuda for production rod fitting")
     _, scalp = job.surface()
     field = job.field()
-    g = load_curves(source)
+    with np.load(source) as archive:
+        measured = "route_manifest" in archive
+        if measured and archive["route_manifest"].item() != job.tag:
+            raise ValueError("Measured routes belong to a different capture")
+        g = dict(archive) if measured else load_curves(source)
+    calibration = {
+        k: np.median(g[k], axis=0).tolist()
+        for k in ("root_colors", "colors", "tip_colors")
+        if k in g
+    }
     probe = job._probe()
     allowed = domain(job.mesh)[1]
     head = Host(scalp.v, scalp.t, scalp.eligible, scalp.t[~allowed], scalp.part, probe)
@@ -56,7 +65,17 @@ def reconstruct(
         ok[ids] = (scalp.v[scalp.t[ids]] == body.v[body.t[ids]]).all((1, 2))
         host = Host(body.v, body.t, scalp.eligible, body.t[~ok], scalp.part, probe)
     solid = Solid(body.v, body.t, probe, 1.0, 10.0, resolution=256)
-    views = observations(job.capture, scalp, job.train)
+    # The inverse solver needs neither dual cells nor the legacy distance map.
+    # Drop them per view so a full camera pool fits in workstation memory.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def observation(index):
+        view = photograph(job.capture, scalp, index)
+        del view["cell"], view["away"]
+        return view
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        views = list(workers.map(observation, job.train))
 
     def subset(n):
         return [
@@ -67,10 +86,15 @@ def reconstruct(
     seed = reduce_guides(
         g, head, chart, subset(42), field=field, count=count, stations=stations
     )
+    drape = {}
+    if measured and body is not scalp:
+        from .rod_routes import drape_rest
+
+        drape = drape_rest(job, scalp, body, seed)
     np.savez(stage / "rest.npz", **seed)
     long = np.median(distances(seed["rest"]).sum(1)) > 1.45 * head.width
     if steps is None:
-        steps = max(304 if long else 512, (len(views) + batch - 1) // batch)
+        steps = max(480 if long else 944, (len(views) + batch - 1) // batch)
     model, fit = optimize_rods(
         seed,
         views,
@@ -79,7 +103,8 @@ def reconstruct(
         modes=modes,
         batch=batch,
         steps=steps,
-        angle_weight=1.25 if long else 1.72,
+        angle_weight=1.65 if long else 2.28,
+        silhouette_weight=7.0 if long else 10.8,
     )
     np.savez(stage / "fit.npz", **model)
     model["points"] = envelope(
@@ -97,6 +122,18 @@ def reconstruct(
     settled = packed_envelope(
         settled, subset(52), chart, copies=int(np.ceil(target / count)), field=field
     )
-    out, stats = synthesize(host, scalp, chart, g, seed, model, settled, target=target)
+    out, stats = synthesize(
+        host, scalp, chart, g, seed, model, settled, target=target, views=subset(52)
+    )
     save_curves(stage / "groom.npz", out)
-    return dict(manifest=job.tag, train=job.train, fit=fit, packing=packing, **stats)
+    return dict(
+        manifest=job.tag,
+        train=job.train,
+        source="measured" if measured else "physical",
+        reflectance=calibration,
+        routes=len(g["points"]),
+        drape=drape,
+        fit=fit,
+        packing=packing,
+        **stats,
+    )

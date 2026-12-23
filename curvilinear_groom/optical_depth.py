@@ -99,7 +99,7 @@ class ScalpChart:
     def feather(self, roots):
         optical = self.sample(roots)[:, 1]
         depth = ease(optical / self.reference)
-        width = 10 - 5 * depth
+        width = 10 - 3 * depth
         edge = self.edge.query(roots)[0]
         return ease(edge / width) * (0.76 + 0.24 * depth)
 

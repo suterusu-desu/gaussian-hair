@@ -6,6 +6,7 @@ from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 from .fiber_families import hairpins, transport_offset
 from .optical_depth import ease, unit
 from .raycast import cast
+from .rod_fringe import comb_part, curl_tips, fringe_geometry, gather_ends, seat_nearby
 from .rod_geometry import distances, respace, smooth, turns, upsample
 from .strand_binding import triangle_feet
 
@@ -91,7 +92,7 @@ def frames(host, seed, model, settled):
     }
 
 
-def follicles(host, g, ids, rng, scale, depart, curly):
+def follicles(host, g, ids, rng, scale, depart, curly, spacing=None):
     old = g["host"][ids]
     x = g["points"][ids, 0]
     n = host.normals(old)
@@ -105,6 +106,13 @@ def follicles(host, g, ids, rng, scale, depart, curly):
     # Spread roots along the part to avoid periodically exposed tufts.
     shift[bank, 2] *= 2.6
     aim = x + unit(shift) * scale[:, None] * np.sqrt(rng.random((len(ids), 1)))
+    if spacing is not None:
+        axial = unit(np.array([0.0, 0.0, 1.0]) - n[:, 2:] * n)
+        # Keep an uneven mixture of old and new seats, with a fixed
+        # transition at the start of the part near the forehead.
+        blend = ease((x[:, 2] - host.part[0, 0] - 1.5) / 12)
+        blend *= (0.5 + 0.5 * np.tanh(shift[:, 0])) * 1.18
+        aim += axial * (spacing * blend)[:, None]
     switch = bank & (host.side(aim) * host.side(x) < 0)
     aim[switch, 0] = x[switch, 0]
     # Opposing proximal directions can excavate a gap even on a densely
@@ -117,17 +125,27 @@ def follicles(host, g, ids, rng, scale, depart, curly):
     # for the most oblique opposite-bank starts on that shorter path.
     if curly:
         fan &= (host.side(x) * host.side(depart) < 0) & (abs(host.side(x)) > 2.5)
+    else:
+        fan = bank & (abs(host.side(depart)) > 1)
     side = np.where(fan, np.sign(host.side(depart)), side)
     depth = abs(host.side(x))
     target = 0.18 + depth * 0.64
     desired = np.maximum(0.12, target + rng.normal(size=len(x)) * 0.85)
+    if not curly:
+        # Irregularly interlace near-bank seats. Opposite starts are
+        # individual roots within 2.75 mm, never whole clumps or long
+        # free bridges across the crown.
+        desired = abs(0.15 + 0.78 * depth + rng.normal(size=len(x)) * 1.06)
+        front = ease((host.part[0, 0] + 47 - aim[:, 2]) / 18)
+        cross = (desired < 2.75) & (rng.random(len(x)) < 0.055 + 0.087 * front)
+        desired[cross] *= -0.73
     aim[fan, 0] = (seam + side * desired)[fan]
     aim -= ((aim - x) * n).sum(1, keepdims=True) * n
     face, bary, t = cast(host.scene, aim + 2 * n, -n)
     ok = (
         (face >= 0)
         & (host.cell[face] >= 0)
-        & (abs(t - 2) < 0.45)
+        & (abs(t - 2) < (1.1 if spacing is not None else 0.45))
         & (bary >= 0).all(1)
         & ((host.normals(face) * n).sum(1) > 0.90)
     )
@@ -181,6 +199,7 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
         2.25 + 2.5 * (1 - seed["feather"][owners]),
         depart,
         frame["curly"],
+        frame["spacing"][owners] if "spacing" in frame else None,
     )
     feather = chart.feather(root)
     # Independent control offsets in the transported cross-section. Short
@@ -192,9 +211,12 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     tight = rng.uniform(0.62, 1.15, (count, 1)).astype("f")
     offset *= (tight * (0.36 + spread * 2.85))[..., None]
     move = offset[:, :, :1] * u + 0.55 * offset[:, :, 1:] * v
+    # Keep terminal companions together through the last lower wave.
+    if not frame["curly"]:
+        move *= 1 - 0.42 * ease((arc / arc[:, -1:].clip(1) - 0.48) / 0.26)[..., None]
     # Stagger the tips along their own terminal tangent.
     t = np.linspace(0, 1, k, dtype="f")
-    taper = ease((t - 0.62) / 0.38)
+    taper = ease((t - 0.62) / 0.38) if frame["curly"] else ease((t - 0.82) / 0.18)
     tangent = unit(np.gradient(p, axis=1))
     stagger = rng.uniform(-1, 1, (count, 1, 1)).astype("f") * np.minimum(
         arc[:, -1, None, None] * 0.037, 8
@@ -215,14 +237,31 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     move = move * blend[..., None] + (root.astype("f") - p[:, 0])[:, None] * (
         1 - blend[..., None]
     )
+    if "spacing" in frame:
+        # Carry an along-part displacement into the neighboring shaft.
+        # Pulling just the first station would make the guide double back.
+        along = root.astype("f") - p[:, 0]
+        along[:, 0] = 0
+        follow = ease(arc / 13) * (1 - ease((arc - 13) / 23))
+        move += (follow * fan[:, None])[..., None] * along[:, None]
     if fan.any():
         normal = host.normals(face[fan])
         side = np.sign(host.side(depart[fan]))
         forward = depart[fan] - root[fan]
+        if "spacing" in frame:
+            forward += 0.84 * along[fan]
         forward[:, 0] = side * np.maximum(abs(forward[:, 0]), 8.0)
         forward[:, 2] = 0.55 * forward[:, 2] + rng.normal(0, 2.75, len(side))
+        if "spacing" in frame:
+            corner = ease((host.part[0, 0] + 20 - root[fan, 2]) / 16)
+            forward[:, 2] += 9 * corner
         forward -= (forward * normal).sum(1, keepdims=True) * normal
         theta = np.deg2rad(rng.uniform(17, 26, len(side)))[:, None]
+        if not frame["curly"]:
+            crossed = host.side(root[fan]) * side < 0
+            theta[crossed] = np.deg2rad(rng.uniform(18, 33, (crossed.sum(), 1)))
+        if "spacing" in frame:
+            theta += np.deg2rad(5 * corner[:, None])
         tangent = unit(forward) * np.cos(theta) + normal * np.sin(theta)
         s = arc[fan]
         launch = root[fan, None] + s[..., None] * tangent[:, None]
@@ -233,9 +272,26 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     spread_lift = gaussian_filter1d(maximum_filter1d(lift, 5, axis=1), 1.2, axis=1)
     move += n * (spread_lift * ease(arc / 3))[..., None]
     points = smooth(p + move, 0.85)
+    if "spacing" in frame and fan.any():
+        rough = fan & (turns(points[:, : min(k, 26)]).max(1) > 14)
+        if rough.any():
+            points[rough] = fair(points[rough], ceiling=12.5)
     points[:, 0] = root
     # No subsequent smoothing after the final radius-aware tests.
     colors = palette(g, model, ids, owners, rng, feather, wisp, k)
+    extended = np.zeros(count, bool)
+    if "extension" in frame:
+        # Keep the silhouette tip narrow. An extension should never become
+        # the entire cross-section of a curl.
+        active, end, fraction = frame["extension"]
+        extended = active[owners] & (wisp | (rng.random(count) < fraction[owners]))
+        if extended.any():
+            q = extended
+            fraction = rng.uniform(0.965, 1.035, (q.sum(), 1, 1))
+            points[q] += (end[owners[q]] - p[q]) * fraction
+            colors["radii"][q] *= 1 - 0.13 * ease((t - 0.5) / 0.35) * (
+                1 - ease((t - 0.92) / 0.08)
+            )
     ok = (turns(points).max(1) < 14.94) & (bary >= 0).all(1) & ~hairpins(points)
     ok[ok] &= ~host.bad(points[ok], colors["radii"][ok], face[ok])
     data = dict(
@@ -244,6 +300,8 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
         bary=bary.astype("f"),
         parent=owners.astype("i4"),
         wisp=wisp,
+        fine=np.zeros(count, bool),
+        extended=extended,
         contour=np.full(count, -1, "i4"),
         udim=scalp.udim[face],
         root_uv=np.einsum("bi,bij->bj", bary, scalp.uv[face]).astype("f"),
@@ -252,19 +310,85 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     return {k: v[ok] for k, v in data.items()}, ok
 
 
+def fringe(host, scalp, chart, g, seed, model, frame, rng, target):
+    """Spend part of the same fixed strand budget on bound fine roots."""
+    curly = frame["curly"]
+    count = round(target * (0.047 if curly else 0.021))
+    stations = frame["p"].shape[1]
+    result = fringe_geometry(host, chart, rng, count, stations, curly=curly)
+    if result is None:
+        return None
+    face, bary, points = result
+    parent = seat_nearby(points[:, 0], frame["p"][:, 0], capacity=9)
+    fine = np.ones(count, bool)
+    colors = palette(
+        g, model, seed["ids"][parent], parent, rng, np.zeros(count), fine, stations
+    )
+    radius = rng.uniform(0.018, 0.024, (count, 1))
+    u = np.linspace(0, 1, stations)
+    colors["radii"] = (0.004 + (radius - 0.004) * (1 - ease((u - 0.34) / 0.66))).astype(
+        "f"
+    )
+    ok = (parent >= 0) & (turns(points).max(1) < 14.94) & ~hairpins(points)
+    ok[ok] &= ~host.bad(points[ok], colors["radii"][ok], face[ok])
+    data = dict(
+        points=points,
+        host=face.astype("i4"),
+        bary=bary,
+        parent=parent.astype("i4"),
+        wisp=~fine,
+        fine=fine,
+        extended=~fine,
+        contour=np.full(count, -1, "i4"),
+        udim=scalp.udim[face],
+        root_uv=np.einsum("bi,bij->bj", bary, scalp.uv[face]).astype("f"),
+        **colors,
+    )
+    return {k: v[ok] for k, v in data.items()}
+
+
 def synthesize(
-    host, scalp, chart, g, seed, model, settled, *, target=94000, random_seed=318
+    host,
+    scalp,
+    chart,
+    g,
+    seed,
+    model,
+    settled,
+    *,
+    target=94000,
+    random_seed=318,
+    views=None,
 ):
     """Spend the density budget only on qualified strands in distinct families."""
     rng = np.random.default_rng(random_seed)
+    accent_rng = np.random.default_rng(random_seed + 1)
+    curly = np.median(distances(settled).sum(1)) < 1.45 * host.width
+    if not curly:
+        settled = comb_part(host, chart, settled, accent_rng)
+        settled = gather_ends(settled, np.random.default_rng(554))
     frame = frames(host, seed, model, settled)
-    frame["curly"] = np.median(frame["arc"][:, -1]) < 1.45 * host.width
+    frame["curly"] = curly
+    if not curly:
+        from .rod_fringe import part_spacing
+
+        frame["spacing"] = part_spacing(host, g["points"][seed["ids"], 0])
+    if frame["curly"]:
+        frame["extension"] = curl_tips(
+            host,
+            chart,
+            frame["p"],
+            accent_rng,
+            views=views,
+            copies=target / len(settled),
+        )
     count = len(settled)
     if not 0 < target <= count * 20:
         raise ValueError("A guide may carry at most twenty fibers")
     goal = round(target * 0.015)
     want = np.full(count, 20)
-    parts = []
+    accents = fringe(host, scalp, chart, g, seed, model, frame, accent_rng, target)
+    parts = [accents] if accents is not None else []
     passes = []
     reserved = np.zeros(count, bool)
     outer = frame["p"][:, ::5]
@@ -274,7 +398,7 @@ def synthesize(
     )
     # Favor exterior paths over invisible wisps buried inside a lock.
     support = exposed.max(1).clip(2, 30)
-    for step in range(3):
+    for step in range(5):
         num = want if step == 0 else (want * 1.6).astype(int).clip(0, 10)
         owners = np.repeat(np.arange(count), num)
         if not len(owners):
@@ -305,7 +429,9 @@ def synthesize(
         ).clip(max=20)
         passes.append((len(owners), passed))
         print("Qualified", passes[-1], "capacity", room.sum(), flush=True)
-        if room.sum() >= target * 1.015 and reserved.sum() >= goal:
+        # Do not count excess singleton candidates towards core capacity.
+        usable = room.sum() - max(0, reserved.sum() - goal)
+        if usable >= target * 1.015 and reserved.sum() >= goal:
             break
         want = 20 - room
     if room.sum() < target or reserved.sum() < goal:
@@ -326,10 +452,16 @@ def synthesize(
     allowed = position < 20
     # Feather both count and radius. Keep light terminal hairs at the
     # anatomical edge, with no abrupt secondary density step.
-    support = 0.37 + 0.63 * seed["feather"][parent[order]]
+    support = 0.29 + 0.71 * seed["feather"][parent[order]]
+    if frame["curly"] and views:
+        from .rod_support import marginal_support
+
+        support *= marginal_support(frame["p"], views, target / count)[parent[order]]
     seam = abs(host.side(frame["p"][:, 0]))
     support *= 1 + 0.35 * ease((6 - seam[parent[order]]) / 5)
     priority = (position + rng.random(len(order))) / support
+    fine = np.concatenate([a["fine"] for a in parts])
+    priority[fine[order]] = -1
     pick = order[allowed][np.argsort(priority[allowed])[: target - goal]]
     ids = np.sort(np.r_[released, pick])
     if len(ids) != target:
@@ -342,4 +474,6 @@ def synthesize(
         "bundles": int((groups > 0).sum()),
         "max_bundle": int(groups.max()),
         "wisps": len(released),
+        "fine": int(output["fine"].sum()),
+        "extended": int(output["extended"].sum()),
     }

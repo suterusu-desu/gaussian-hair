@@ -159,16 +159,21 @@ class Pipeline:
             raise ValueError("Strand directions need training rows")
         found = measure(self.capture, self.mesh, a, rows, scale)
         np.savez(self.root / "flow.npz", **found)
-        axes = np.linalg.eigh(a["cov"][found["index"]])[1][:, :, 2]
         report = {"manifest": self.tag, "views": rows, "points": len(found["x"])}
-        packed = dict(found, direction=axes)
-        for name, field in (("measured", found), ("covariance", packed)):
-            report[name + "_degrees"] = disagreement(
-                self.capture, self.mesh, a, field, self.hold, scale
-            )
+        # Keep raw rod jobs blind to validation photographs, including diagnostics.
+        if self.meta.get("rods") is None:
+            axes = np.linalg.eigh(a["cov"][found["index"]])[1][:, :, 2]
+            packed = dict(found, direction=axes)
+            for name, field in (("measured", found), ("covariance", packed)):
+                report[name + "_degrees"] = disagreement(
+                    self.capture, self.mesh, a, field, self.hold, scale
+                )
         save(self.root / "flow.json", report)
         print(
-            {k: float(np.mean(v)) for k, v in report.items() if k.endswith("degrees")},
+            {"points": len(found["x"])}
+            | {
+                k: float(np.mean(v)) for k, v in report.items() if k.endswith("degrees")
+            },
             flush=True,
         )
 
@@ -352,6 +357,16 @@ class Pipeline:
             ),
         )
 
+    def _route_seed(self):
+        # Explicit post-growth edits still need the full physical groom.
+        # Strokes and bounds have already entered the measured guides.
+        m = self.meta
+        return (
+            m.get("rods") is not None
+            and not any(m.get(k) for k in ("contours", "refine", "curls"))
+            and (self.root / "flow.npz").is_file()
+        )
+
     def groom(self):
         _, s = self.surface()
         m = self.meta
@@ -368,6 +383,21 @@ class Pipeline:
         q, h, b, owner = bundles(
             s, fit, probe, rng, m.get("bundles", 15000), sections, m.get("profile")
         )
+        if self._route_seed():
+            from .rod_routes import measured_routes
+
+            routes = measured_routes(self, q, h, b, owner)
+            np.savez(self.root / "routes.npz", route_manifest=self.tag, **routes)
+            save(
+                self.root / "growth.json",
+                {
+                    "manifest": self.tag,
+                    "measured_routes": len(q),
+                    "guides": len(fit["curves"]),
+                    "train": self.views(64),
+                },
+            )
+            return
         valid, guides = export(
             self.root / "bundles.npz",
             s,
@@ -404,6 +434,9 @@ class Pipeline:
     def finish(self):
         if (self.root / "export").exists():
             raise FileExistsError("Preserve the exported groom in its current job")
+        if self._route_seed():
+            self.rods(fresh=True, routes=True)
+            return
         (self.root / "undraped.npz").unlink(missing_ok=True)
         (self.root / "rods.json").unlink(missing_ok=True)
         v, s = self.surface()
@@ -493,8 +526,8 @@ class Pipeline:
             (self.root / "check.json").replace(self.root / "undraped-check.json")
             self.drape()
 
-    def rods(self, *, fresh=False):
-        """Refit a physical groom with coupled rods and new bound microbundles."""
+    def rods(self, *, fresh=False, routes=False):
+        """Build from a raw job or refit a saved seed with coupled optical rods."""
         from shutil import copyfile
 
         from .rods import reconstruct
@@ -506,9 +539,19 @@ class Pipeline:
         seed = stage / "seed.npz"
         tag = stage / "source.json"
         source = self.root / "groom.npz"
+        if not fresh and not seed.exists() and not source.exists():
+            if self.meta.get("direct") is not None:
+                raise ValueError("Choose one final fit, rods or direct")
+            self.meta["rods"] = self.meta.get("rods") or {}
+            return self.run()
         if fresh or not seed.exists():
-            copyfile(source, seed)
-            save(tag, {"manifest": self.tag})
+            base = self.root / "routes.npz" if routes else source
+            if routes:
+                with np.load(base) as data:
+                    if data["route_manifest"].item() != self.tag:
+                        raise ValueError("Changed manifest, rebuild measured routes")
+            copyfile(base, seed)
+            save(tag, {"manifest": self.tag, "source": base.name})
         elif json.loads(tag.read_text())["manifest"] != self.tag:
             raise ValueError("Rebuild the rod seed after changing the manifest")
         report = reconstruct(self, seed, stage, **(self.meta.get("rods") or {}))

@@ -316,10 +316,51 @@ def shell_deficit(chart, field, height, points):
     return np.interp(height, actual, correction) * ease(height / 5)
 
 
+def fill_core(points, chart, field):
+    """Redistribute thin cranial interiors without inflating a frontal outline.
+
+    A photograph can fix the two silhouette edges while leaving the back of
+    the head underfilled. Use opacity quantiles in depth, retaining the
+    width at grazing rays and the surface at every seated endpoint.
+    """
+    radius, tau, h, _ = np.moveaxis(chart.sample(points), -1, 0)
+    rel = points - chart.center
+    height = np.linalg.norm(rel, axis=2) - radius
+    deficit = shell_deficit(chart, field, height, points)
+    arc = np.c_[np.zeros(len(points)), distances(points).cumsum(1)]
+    normal = unit(rel)
+    side = abs(normal[:, :, 0])
+    # Distribute in depth near a width constraint. Core shafts can also
+    # spread laterally while the outermost layer stays inside the matte.
+    inside = ease((h + 12 - height) / 17)
+    core = ease((0.90 * h - height) / 15)
+    fade = ease((0.85 - rel[:, :, 1] / np.median(radius)) / 0.69)
+    fade *= ease(tau / (0.24 * chart.reference)) * inside
+    axis = normal.copy()
+    axis[:, :, 0] *= 1.28 * core - 0.38 * (1 - core)
+    axis[:, :, 1] *= 0.01 + 0.84 * core
+    axis[:, :, 2] *= 1.83 + 0.45 * side
+    shift = (deficit * fade)[:, :, None] * axis
+    # Raise the underfilled center of a broad crown independently of its
+    # sloped silhouette. The latter is sensitive to vertical displacement.
+    mid = ease((0.34 - side) / 0.18) * ease((-normal[:, :, 1] - 0.62) / 0.25)
+    slope = ease((-normal[:, :, 1] - 0.55) / 0.28)
+    shift[:, :, 1] -= (
+        (0.31 * mid + 0.21 * slope + 0.24 * slope * (1 - slope) * 4) * deficit * fade
+    )
+    # A lateral correction to a lifted core must not extend through
+    # the glancing top sheet. Taper it off where the ray grazes the cap.
+    rolloff = ease((-normal[:, :, 1] - 0.725) / 0.135) * ease((side - 0.18) / 0.15)
+    shift[:, :, 1] += 0.78 * rolloff * ease(height / 10)
+    spread = gaussian_filter1d(shift, 2.6, axis=1)
+    return points + spread * ease(arc / 21)[..., None]
+
+
 def packed_envelope(points, views, chart, *, copies=16, field=None):
     """Preserve thin curtains and fair isolated unsupported short curls."""
     if np.median(distances(points).sum(1)) > 2.5 * np.median(chart.stats[:, 0]):
-        return support_residual(points, views, chart, copies=copies)
+        p = support_residual(points, views, chart, copies=copies)
+        return fill_core(p, chart, field) if field is not None else p
     radius, tau, h, rank = np.moveaxis(chart.sample(points), -1, 0)
     height = np.linalg.norm(points - chart.center, axis=2) - radius
     excess = (height - h).clip(0)

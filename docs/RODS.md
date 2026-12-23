@@ -1,25 +1,41 @@
 # Optical depth and coupled rods
 
-Use this stage for a calibrated hair field with an attached physical seed.
-Coordinates are millimeters, with +Y down and +Z posterior. Supply the
-registered head, optional matching body, binary growth and exclusion masks,
-training photographs and calibrated cameras. The Gaussian archive needs
-`x`, `cov`, peak `opacity` and `train`. Camera splits are checked before fitting.
+Start with calibrated images and an anisotropic hair field. Use millimeters,
++Y down and +Z posterior. Supply the registered head, optional matching body,
+growth and exclusion masks, calibrated cameras, training photographs and mattes
+or a supported matte mode. The Gaussian archive needs `x`, `cov`, peak `opacity`
+and `train`. The capture's training rows and holdout must be disjoint.
 
 ## Invocation
 
-With the fit extra and a CUDA-enabled PyTorch installation, run
-`curvilinear-groom rods capture.json --device cuda` in a prepared job with
-`groom.npz`, the matching volume and split. The equivalent MCP tool is
-`run_stage` with `stage` set to `rods`. Launch the server with the appropriate
-device and use a single writer per job. Use a fresh folder for different
-inputs.
+For an existing Gaussian field install the `rods` extra with CUDA-enabled
+PyTorch, an available C++ compiler and nvcc. Add `"rods": {}` to
+`capture.json`. In an input-only directory the following interfaces invoke
+the same reconstruction.
 
-To select this method for a new job, add a `rods` object to the manifest
-before building the volume and use `run`. The measured streamlines receive
-elastic fairing before the seed groom is generated. The rod stage performs
-the inverse rendering. The existing `direct` solver remains available for
-previous manifests. Select only one final solver per job.
+- CLI — `curvilinear-groom run capture.json --device cuda`
+- Python — `Pipeline("capture.json", device="cuda").run()` from
+  `curvilinear_groom.pipeline`
+- MCP — start `curvilinear-groom-mcp` with a private job root and CUDA
+  device, then use `run_stage` with stage `run`.
+
+The explicit `rods` command, `Pipeline.rods()` and MCP stage `rods` also
+bootstrap a fresh capture without the manifest key. If a saved physical
+groom and its matching job are available, the explicit stage can instead
+refit them. Use one writer per job. A new run rebuilds initial routes.
+The `fit` extra is necessary for optional upstream dense Gaussian fitting.
+Select only one of `direct` or `rods`.
+
+The initial streamlines combine measured training flow, Gaussian covariance,
+the scalp domain and any supplied local strokes and bounds. Elastic fairing,
+surface attachment and the front and rear distribution establish a set of
+metric routes. At most 64 evenly spaced training views supply scene-linear
+root, shaft and tip reflectance estimates from eroded matte interiors. These
+are low and middle quantiles with an achromatic veil estimate. They cannot
+resolve unknown lighting or absolute radiometric scale. Explicit late arc
+and lock edits use the full physical seed path before rod fitting.
+
+The default configuration is equivalent to
 
 ```json
 {
@@ -34,7 +50,7 @@ previous manifests. Select only one final solver per job.
 }
 ```
 
-The optional `steps` overrides 304 updates on long routes and 512 on short
+The optional `steps` overrides 480 updates on long routes and 944 on short
 routes. A batch requires 8 to 16 distinct cameras. Budget enough updates to
 cover all training rows. Check visits in the report. Small CPU tests support
 up to 512 guides. At full scale the implementation keeps training tensors on
@@ -54,7 +70,7 @@ the device. Memory grows with total image area and the number of rod samples.
 2. Estimate effective rank from an extinction-weighted moment of unoriented
    principal axes. Nearly round splats receive less weight. The rank and
    guide length control lateral divergence. At the growth boundary optical
-   support sets a 5–10 mm feather in density and root radius. When hair
+   support sets a 7–10 mm feather in density and root radius. When hair
    extends below the head, the depth distribution guides the allocation
    between front and rear routes.
 3. Optimize cubic displacements and material roll with a 12 mm clamped
@@ -75,6 +91,15 @@ the device. Memory grows with total image area and the number of rod samples.
 5. Allocate up to 20 physical fibers per rod, including separately
    released single wisps. Pigment diversity comes from bounded per-fiber
    gain and the fitted bundle value. Seed reflectance sets the palette.
+   Along the part, stagger near-bank seats and vary crossing heights.
+   Diffuse along-part root counts separately for each bank. Taper this
+   shift at the frontal endpoint and carry it along the early shaft.
+   Ground fine 18–24 µm radius hairs on valid faces along the front and
+   temple edge. Continue occasional outer curls through a tapered bend.
+   Compare proposed glancing arcs against optical coverage in the
+   training masks. Favor sparse exits and allow nearby parallel shafts
+   to accompany supported curls. Group longer endings by compatible
+   terminal paths and tangents.
    Root and tip colors share a single keratin scattering model in Cycles.
    Filter the actual sampled curves for closed tips, single-edge turns
    below 15 degrees and radius-aware contact. A seated first segment may
@@ -86,9 +111,12 @@ The stage keeps its input at `rods/seed.npz`. It writes the optical chart,
 rest paths, spline fit, settled guides, candidate groom, qualification and
 training report under `rods/`. A passing candidate replaces the working
 groom. An exported job is protected from replacement. A rerun uses the
-frozen seed and checks its manifest digest.
+frozen seed for the explicit stage and checks its manifest digest.
+The `fine` and `extended` arrays are boolean per-fiber labels.
+Inspect the reflective anchors, training visits and packing residuals in
+`rods.json`, and the continuous segment tests in `check.json`.
 
-The scaffold supplies route topology and the reflectance scale. The
+The measured route archive supplies topology and color anchors. The
 optimizer cannot recover an entirely absent curtain from an empty seed.
 The packing step approximates a fiber continuum. Final checks cover
 fiber against host, including a supplied body, and do not certify

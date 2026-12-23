@@ -32,6 +32,15 @@ curvilinear-groom --help
 
 The base installation only provides dependencies for lightweight strand consumers. Install the fit extra for the CLI. GPU fitting can use a compatible CUDA build of PyTorch and --device cuda. The portable reference uses gsplat's differentiable projection. The optional native strand pass builds its own tiled CUDA renderer with nvcc. The dense Gaussian fit uses the public gsplat rasterizer.
 
+## Start from a registered hair field
+
+For a capture that already has a Gaussian archive, install the `rods` extra,
+set `"rods": {}` in the capture and run
+`curvilinear-groom run capture.json --device cuda`. This builds measured
+routes, reflectance anchors, optical depth, elastic rods, packed bundles
+and the checked groom from the supplied data. See [optical rods](docs/RODS.md)
+for the inputs, optional physical seed and equivalent Python and MCP calls.
+
 ## Reproduce the copper bob
 
 Use a fresh output directory. With Blender on PATH, run from this checkout. The Blender scripts run in background mode. For isolated preferences set BLENDER_USER_CONFIG, BLENDER_USER_DATAFILES, BLENDER_USER_EXTENSIONS, BLENDER_USER_RESOURCES and BLENDER_USER_SCRIPTS to empty temporary directories.
@@ -70,7 +79,7 @@ curvilinear-groom export capture.json --blender blender
 
 Omit the device flag for CPU. The run command reuses a supplied field or a local splats.npz. If neither exists it fits a field. It then runs flow, volume, fit, optimize, groom and finish. Each stage is also callable separately. Use a fresh job folder for different inputs.
 
-- **Strand directions.** The flow stage measures direction in up to 160 training views and stores it in flow.npz. Filters at 24 angles produce tangent observations. Weak observations receive a bounded boost from aligned ridges within a 5×5 patch. The axis closest to the visible tangent planes estimates strand direction. flow.json reports separate held-out angles for this field and for the Gaussian covariance axes. Earlier staged jobs without flow.npz can still finish through the covariance fallback.
+- **Strand directions.** The flow stage measures direction in up to 160 training views and stores it in flow.npz. Filters at 24 angles produce tangent observations. Weak observations receive a bounded boost from aligned ridges within a 5×5 patch. The axis closest to the visible tangent planes estimates strand direction. flow.json reports separate held-out angles for this field and for the Gaussian covariance axes. Optical rod runs skip this diagnostic to keep evaluation photographs out of reconstruction. Earlier staged jobs without flow.npz can still finish through the covariance fallback.
 - **Measured guides.** Guides are streamlines of the measured directions, grown both ways from evenly spread seeds, trimmed where several cameras show clear skin or backdrop, continued along their neighbors where they were cut short, and seated with a quintic bridge. Unsupported stations can borrow a bounded displacement from four neighboring guides on the same side of the part. A contrast ridge in overhead views locates the part where directions separate. Elastic fairing and a direction-sensitive sheet comb prepare the free-vertex solve without moving roots, first edges or endpoints.
 - **Measured fit.** `strand_fit` moves every vertex except the follicle. The loss has asymmetric coverage, brightness, an alpha-normalized angle to the 24-angle tangents, the squared turning angle per unit length and a distance transform that brings strays back from anywhere in the image. A signed distance grid keeps strands off the head at every step. Segments divide where their ends are pulled in opposite directions. Tips grow into photographed hair and withdraw from clear backdrop. Defaults are 600 steps over 96 views at 256 then 448 pixels. Override any key of `optimization`, such as `turn` or `direction`. One guide stands for about a hundred hairs, so both weights are larger than those published for single strands.
 - **Hair share.** Trilinear mass fitting distributes strands among viable guides. On long styles, opacity and projected cross section estimate front demand. A second allocation after seating transfers whole paths within scalp area limits. It keeps at least one representative of each participating clump and the majority of each rear patch. Unsupported transfers are left unfilled.

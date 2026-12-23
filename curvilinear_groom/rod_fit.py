@@ -78,6 +78,7 @@ def optimize_rods(
     random_seed=712,
     lr=0.103,
     angle_weight=1.25,
+    silhouette_weight=7.0,
 ):
     """Accumulate projection gradients at quadrature points before pulling
     back through the rod basis. Only spline coefficients carry geometry state.
@@ -91,6 +92,8 @@ def optimize_rods(
     def send(a):
         return torch.as_tensor(a, dtype=torch.float32, device=device)
 
+    if torch.device(device).type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     rest = send(seed["rest"])
     solid.to(device)
     basis = send(spline_basis(stations, modes))
@@ -149,7 +152,7 @@ def optimize_rods(
             angular = angular_loss(image, v["axis"], v["weight"])
             loss = (
                 2 * photo_loss
-                + 7 * silhouette
+                + silhouette_weight * silhouette
                 + angle_weight * angular
                 + 0.32 * outside
             )
@@ -204,4 +207,10 @@ def optimize_rods(
             "visits": seen.tolist(),
             "batch": batch,
             "modes": modes,
+            "steps": steps,
+            "angle_weight": angle_weight,
+            "silhouette_weight": silhouette_weight,
+            "peak_bytes": torch.cuda.max_memory_allocated(rest.device)
+            if rest.is_cuda
+            else 0,
         }
