@@ -423,7 +423,7 @@ def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
         bary = np.concatenate([bary, weights])
         root = np.concatenate([root, locks[:, 0]])
         owners = np.r_[owners, source]
-    if cfg.flow_strength:
+    if cfg.flow_strength and scalp.volume.orientation is not None:
         for start in range(0, len(p), 1024):
             sl = slice(start, start + 1024)
             p[sl] = follow_flow(scalp.volume, p[sl], cfg.flow_strength)

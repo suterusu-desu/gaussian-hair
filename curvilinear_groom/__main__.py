@@ -13,6 +13,8 @@ def main():
             "gaussians",
             "volume",
             "fit",
+            "auto_seed",
+            "mesh_guides",
             "optimize",
             "groom",
             "finish",

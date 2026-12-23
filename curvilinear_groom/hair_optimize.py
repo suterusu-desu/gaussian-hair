@@ -44,6 +44,27 @@ def losses(image, reference):
     return torch.stack([matte, photo, flow])
 
 
+def spline_basis(paths, knot_mm):
+    """Per-guide natural cubic basis in normalized arc length."""
+    from scipy.interpolate import CubicSpline
+
+    if not np.isfinite(knot_mm) or knot_mm <= 0:
+        raise ValueError("Expected positive knot spacing")
+    arc = np.linalg.norm(np.diff(paths, axis=1), axis=2).cumsum(1)
+    if not np.isfinite(arc).all() or (arc[:, -1] <= 0).any():
+        raise ValueError("Invalid guide lengths")
+    count = np.clip(
+        1 + np.ceil(arc[:, -1] / knot_mm), 11, max(11, paths.shape[1])
+    ).astype(int)
+    u = np.column_stack([np.zeros(len(paths)), arc / arc[:, -1:]])
+    basis = np.zeros((*paths.shape[:2], count.max()), "f4")
+    for n in np.unique(count):
+        idx = count == n
+        spline = CubicSpline(np.linspace(0, 1, n), np.eye(n), bc_type="natural")
+        basis[idx, :, :n] = spline(u[idx])
+    return basis, count
+
+
 def optimize(
     capture,
     scalp,
@@ -57,18 +78,40 @@ def optimize(
     hold,
     projection="pinhole",
     depth_mode="perspective",
+    options=None,
 ):
     started = time.monotonic()
     validate_views(len(capture.frames), train, hold)
+    fine = size
+    batch = 1
+    if options is not None:
+        fine = options.get("fine", size)
+        batch = options.get("batch", 4)
+        if (
+            type(batch) is not int
+            or not 1 <= batch <= 8
+            or type(fine) is not int
+            or not size <= fine <= 1024
+        ):
+            raise ValueError("Invalid resolution or batch")
     views = {i: prepare(capture, scalp, i, size, device) for i in train + hold}
+    detail = {}
     rng = np.random.default_rng(6081)
     tensor = lambda a: torch.as_tensor(a, device=device, dtype=torch.float32)
     p = initial["curves"]
-    smooth = gaussian_filter1d(p, 1.15, axis=1, mode="nearest")
+    smooth = gaussian_filter1d(
+        p, 1.15 if options is None else 0.53, axis=1, mode="nearest"
+    )
     smooth[:, 0] = p[:, 0]
     base = tensor(smooth)
     # Smoothly varying offsets keep short-wavelength view noise out of the fibers.
-    knots = torch.zeros((len(p), 3, 11), device=device, requires_grad=True)
+    count = np.full(len(p), 11)
+    if options is not None:
+        matrix, count = spline_basis(p, options.get("knot_mm", 18))
+        basis = tensor(matrix)
+    knots = torch.zeros(
+        (len(p), 3, int(count.max())), device=device, requires_grad=True
+    )
     log_width = torch.zeros(len(p), device=device, requires_grad=True)
     shade = torch.zeros_like(log_width, requires_grad=True)
     solver = torch.optim.Adam(
@@ -77,12 +120,15 @@ def optimize(
     logs = []
     queue = []
     for step in range(steps + 1):
-        offset = F.interpolate(
-            knots, size=p.shape[1], mode="linear", align_corners=True
-        ).transpose(1, 2)
-        offset = F.avg_pool1d(
-            offset.transpose(1, 2), 5, stride=1, padding=2, count_include_pad=False
-        ).transpose(1, 2)
+        if options is None:
+            offset = F.interpolate(
+                knots, size=p.shape[1], mode="linear", align_corners=True
+            )
+            offset = F.avg_pool1d(
+                offset, 5, stride=1, padding=2, count_include_pad=False
+            ).transpose(1, 2)
+        else:
+            offset = basis @ knots.transpose(1, 2)
         offset = (
             offset
             * torch.linspace(0, 8, p.shape[1], device=device).clamp(max=1)[
@@ -93,13 +139,17 @@ def optimize(
         widths = tensor(initial["width"]) * 1.35 * log_width.clamp(-0.5, 0.35).exp()
         gray = (tensor(initial["gray"]) + shade).clamp(0.02, 0.9)
 
-        def evaluate(i, curves=curves, widths=widths, gray=gray):
-            W, K, z, target = views[i]
+        def evaluate(i, curves=curves, widths=widths, gray=gray, step=step):
+            # Always score held views at the same resolution as the baseline.
+            resolution = fine if i in train and step >= steps // 2 else size
+            if resolution != size and i not in detail:
+                detail[i] = prepare(capture, scalp, i, resolution, device)
+            W, K, z, target = (views if resolution == size else detail)[i]
             img = render(
                 curves,
                 W,
                 K,
-                (size, size),
+                (resolution, resolution),
                 widths,
                 torch.full_like(gray, 2.6),
                 gray,
@@ -143,12 +193,15 @@ def optimize(
             )
         if step == steps:
             break
-        if not queue:
+        if len(queue) < min(batch, len(train)):
             queue = rng.permutation(train).tolist()
-        loss, _, _ = evaluate(queue.pop())
+        loss = torch.stack(
+            [evaluate(queue.pop())[0] for _ in range(min(batch, len(train)))]
+        ).mean(0)
         prior = (
             offset.square().mean() * 0.001
-            + offset.diff(n=2, dim=1).square().mean() * 0.04
+            + offset.diff(n=2, dim=1).square().mean()
+            * (0.04 if options is None else 0.0016)
             + log_width.square().mean() * 0.12
             + shade.square().mean() * 0.3
         )
@@ -171,6 +224,9 @@ def optimize(
         "history": logs,
         "device": device,
         "size": size,
+        "fine": fine,
+        "batch": min(batch, len(train)),
+        "knots": count.tolist(),
     }
     (out / "fit.json").write_text(json.dumps(meta, indent=2))
     overlay(capture, curves.detach().cpu().numpy(), out, "fitted", hold)

@@ -80,9 +80,26 @@ class Pipeline:
         self.device = device
         self.root = root = manifest.resolve().parent
         self.meta = m = json.loads(manifest.read_text("utf8"))
-        self.capture = c = Capture(manifest)
-        self.train, self.hold = m["train"], m["hold"]
-        validate_views(len(c.frames), self.train, self.hold, m)
+        if "mesh_guides" in m:
+            if any(
+                k in m
+                for k in (
+                    "auto_seed",
+                    "strokes",
+                    "contours",
+                    "training_frames",
+                    "splats",
+                    "train",
+                    "hold",
+                )
+            ):
+                raise ValueError("Use separate mesh and camera jobs")
+            self.capture = None
+            self.train, self.hold = [], []
+        else:
+            self.capture = Capture(manifest)
+            self.train, self.hold = m["train"], m["hold"]
+            validate_views(len(self.capture.frames), self.train, self.hold, m)
         for ids in [
             m.get("prune", []),
             m.get("volume", []),
@@ -143,25 +160,59 @@ class Pipeline:
         if json.loads((self.root / "split.json").read_text())["manifest"] != self.tag:
             raise ValueError("Changed manifest, rebuild volume and dependent stages")
         v = Volume(**load(self.root / "volume.npz"))
-        return v, Scalp(
-            self.mesh, v, self.meta.get("bounds"), self.meta.get("style", {})
+        bounds = self.meta.get("bounds")
+        if bounds is None and (
+            "auto_seed" in self.meta or not self.meta.get("strokes")
+        ):
+            from .auto_seed import boundary
+
+            bounds = boundary(self.mesh, v)
+            save(self.root / "bounds.json", bounds)
+        return v, Scalp(self.mesh, v, bounds, self.meta.get("style", {}))
+
+    def auto_seed(self):
+        from .auto_seed import seed
+
+        if self.capture is None:
+            raise ValueError("Camera capture required")
+        v, s = self.surface()
+        initial = seed(
+            s,
+            v,
+            load(self.root / self.meta.get("splats", "splats.npz")),
+            self.meta.get("auto_seed", {}).get("count", 128),
         )
+        self._initial(s, initial)
+
+    def mesh_guides(self):
+        from .mesh_guides import extract
+
+        if self.capture is not None:
+            raise ValueError("Expected a mesh-only job")
+        extract(self)
 
     def fit(self):
+        if not self.meta.get("strokes"):
+            return self.auto_seed()
         v, s = self.surface()
         p, h, w, g, confidence, view = lift_strokes(
             self.meta["strokes"], self.capture, v, s
         )
         curves = feed(s, p, h, w, self.device)
-        np.savez(
-            self.root / "initial.npz",
-            curves=curves,
-            host=h,
-            width=w,
-            gray=g,
-            confidence=confidence,
-            view=view,
+        self._initial(
+            s,
+            {
+                "curves": curves,
+                "host": h,
+                "width": w,
+                "gray": g,
+                "confidence": confidence,
+                "view": view,
+            },
         )
+
+    def _initial(self, s, initial):
+        np.savez(self.root / "initial.npz", **initial)
         np.savez(
             self.root / "eligibility.npz",
             eligible=s.eligible,
@@ -186,6 +237,7 @@ class Pipeline:
             self.train,
             self.hold,
             projection="gsplat",
+            options=m.get("optimization"),
         )
 
     def groom(self):
@@ -238,7 +290,7 @@ class Pipeline:
         rng = np.random.default_rng(374)
         sections = self.meta.get("sections", True)
         candidate, stats = style(s, load(self.root / "children.npz"), rng, sections)
-        if self.meta.get("curls", True):
+        if self.capture is not None and self.meta.get("curls", True):
             stats["curls"] = breakup(
                 candidate,
                 load(self.root / "bundles.npz"),
@@ -265,6 +317,18 @@ class Pipeline:
             )
             candidate["wisp"] |= selected
             stats["split_tips"] = int(selected.sum())
+        from .finish_fields import pigment, settle
+
+        if "settling" in self.meta:
+            stats["settling"] = settle(candidate["points"], v, **self.meta["settling"])
+        mode = self.meta.get("color_mode", "flat")
+        if mode == "splat" and self.capture is not None:
+            source = load(self.root / self.meta.get("splats", "splats.npz"))
+            if not set(source["train"]) <= set(self.train):
+                raise ValueError("Foreign pigment views")
+            stats["pigment"] = pigment(candidate, v, source)
+        elif mode != "flat":
+            raise ValueError("Expected flat color or a camera job with splat RGB")
         probe = self._probe()
         # Test the entire proximal edge for a second hit, including the first half mm.
         _, returns = probe.seat_contacts(

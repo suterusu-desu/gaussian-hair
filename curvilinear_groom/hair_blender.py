@@ -49,6 +49,15 @@ def add_curves(path, matrix=None, material=None):
     # Persist the actual binding alongside the editable geometry. Guide
     # identity and triangle numbers must survive reopening without Python.
     with np.load(path, allow_pickle=False) as data:
+        if "tip_colors" in data:
+            tips = data["tip_colors"]
+            if tips.shape != colors.shape or not np.isfinite(tips).all():
+                raise ValueError("Invalid tip colors")
+            tip = hair.attributes.new("hair_tip", "FLOAT_COLOR", "CURVE")
+            tip.data.foreach_set(
+                "color",
+                np.column_stack((tips, np.ones(len(tips), "f4"))).astype("f4").ravel(),
+            )
         if "root_colors" in data:
             roots = data["root_colors"]
             fade = data["root_fade"]
@@ -168,6 +177,30 @@ def scalp_fade(vertices, density, bounds, feather_mm, part_radius_mm):
     )
 
 
+def boundary_fade(vertices, triangles, eligible, feather_mm):
+    """Approximate geodesic distance to the binary mask edge, in host units."""
+    if not np.isfinite(feather_mm) or feather_mm <= 0:
+        raise ValueError("Invalid edge width")
+    mask = np.zeros(len(triangles), bool)
+    mask[eligible] = True
+    distance = np.full(len(vertices), feather_mm, dtype="f4")
+    distance[triangles[~mask]] = 0
+    edges = triangles[mask]
+    a, b = edges.ravel(), edges[:, [1, 2, 0]].ravel()
+    length = np.linalg.norm(vertices[a] - vertices[b], axis=1)
+    for _ in range(64):
+        frontier = (distance[a] < feather_mm) | (distance[b] < feather_mm)
+        i, j = a[frontier], b[frontier]
+        step = length[frontier]
+        old = distance.copy()
+        np.minimum.at(distance, i, old[j] + step)
+        np.minimum.at(distance, j, old[i] + step)
+        if np.array_equal(distance, old):
+            break
+    t = distance / feather_mm
+    return t * t * (3 - 2 * t)
+
+
 def scalp_mask(triangles, eligible, density):
     """Per-corner shading. Preserve excluded faces even at a shared vertex."""
     result = np.zeros(triangles.shape, "f4")
@@ -197,7 +230,7 @@ def configure_cycles(scene):
     scene.cycles.transparent_max_bounces = 12
 
 
-def reviewed_material(gradient=False):
+def reviewed_material(gradient=False, tips=False):
     """Read linear per-fiber reflectance without projecting baked hair lighting."""
     import bpy
 
@@ -243,6 +276,19 @@ def reviewed_material(gradient=False):
         tree.links.new(ramp.outputs[0], mix.inputs[0])
         tree.links.new(root.outputs["Color"], mix.inputs[1])
         tree.links.new(color, mix.inputs[2])
+        color = mix.outputs[0]
+    if tips:
+        tip = tree.nodes.new("ShaderNodeAttribute")
+        tip.attribute_name = "hair_tip"
+        ramp = tree.nodes.new("ShaderNodeMapRange")
+        ramp.interpolation_type = "SMOOTHSTEP"
+        ramp.inputs["From Min"].default_value = 0.52
+        intercept = tree.nodes.new("ShaderNodeHairInfo").outputs["Intercept"]
+        tree.links.new(intercept, ramp.inputs["Value"])
+        mix = tree.nodes.new("ShaderNodeMixRGB")
+        tree.links.new(ramp.outputs[0], mix.inputs[0])
+        tree.links.new(color, mix.inputs[1])
+        tree.links.new(tip.outputs["Color"], mix.inputs[2])
         color = mix.outputs[0]
     tree.links.new(color, shader.inputs["Color"])
     return material
@@ -295,6 +341,9 @@ def _curves(curves, source, matrix):
         err = np.linalg.norm(coords - expected, axis=1)
         dr = abs(radii - a["radii"] * 0.001).max()
         dc = abs(colors[:, :3] - a["colors"]).max()
+        if "tip_colors" in a:
+            curves.attributes["hair_tip"].data.foreach_get("color", colors.ravel())
+            dc = max(dc, abs(colors[:, :3] - a["tip_colors"]).max())
         if "root_colors" in a:
             curves.attributes["hair_root"].data.foreach_get("color", colors.ravel())
             fade = np.empty(len(colors), "f4")
@@ -379,9 +428,12 @@ def export_pair(folder, *, legacy=False):
     )
     with np.load(paths[1]) as fibers:
         gradient = "root_colors" in fibers
+        tips = "tip_colors" in fibers
     configure_cycles(bpy.context.scene)
     material = (
-        dark_wave_material() if legacy and not gradient else reviewed_material(gradient)
+        dark_wave_material()
+        if legacy and not gradient
+        else reviewed_material(gradient, tips)
     )
     for path in paths:
         obj = add_curves(path, matrix, material)

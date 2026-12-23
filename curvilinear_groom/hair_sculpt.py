@@ -327,6 +327,43 @@ def dress_part(scalp, probe, data, settings):
         valid[remaining[ok]] = True
     p[indices[valid]] = trial[valid]
     stats.update(attempted=len(indices), changed=int(valid.sum()))
+    if "seam_mm" in settings:
+        # Remove only stray locks that traverse the open part at height.
+        # A root beside the part, or a crossing under its canopy, is retained.
+        width = settings["seam_mm"]
+        if not np.isfinite(width) or width <= 0:
+            raise ValueError("Invalid seam width")
+        keep = np.ones(len(p), bool)
+        for start in range(0, len(p), 4096):
+            block = p[start : start + 4096]
+            x, y, z = block.transpose(2, 0, 1)
+            dx = x - np.interp(z, *scalp.part.T)
+            cross = (
+                (dx[:, 1:] * dx[:, :-1] <= 0)
+                & (y[:, 1:] < scalp.config.tuft_y)
+                & (z[:, 1:] > lo)
+                & (z[:, 1:] < hi)
+            )
+            i, j = np.nonzero(cross)
+            f = abs(dx[i, j]) / np.maximum(abs(dx[i, j]) + abs(dx[i, j + 1]), 1e-8)
+            target = block[i, j] + f[:, None] * (block[i, j + 1] - block[i, j])
+            rays = np.zeros_like(target)
+            rays[:, 1] = 1
+            if len(i):
+                hit, _, gap = cast(scalp.scene, target, rays)
+                keep[start + i[(hit >= 0) & (gap > width) & (j > 1)]] = False
+            if "fringe_limit_mm" in settings:
+                limit_mm = settings["fringe_limit_mm"]
+                if not np.isfinite(limit_mm) or limit_mm <= 0:
+                    raise ValueError("Invalid fringe extension")
+                over = y - np.interp(z, *scalp.boundary.T)
+                escaped = (
+                    (z < scalp.config.front_z) & (abs(dx) < opening) & (over > limit_mm)
+                )
+                keep[start : start + len(block)] &= ~escaped.any(1)
+        stats["seam_and_fringe_removed"] = int((~keep).sum())
+        for key in data:
+            data[key] = data[key][keep]
     return stats
 
 

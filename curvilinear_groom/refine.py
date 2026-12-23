@@ -52,7 +52,7 @@ def propose(job, recipe, folder):
     print(stats, flush=True)
     save_curves(folder / "sculpt.npz", base)
     marks, records = stereo_pairs(
-        job.capture, job.meta["strokes"], recipe.get("stereo", []), job.train
+        job.capture, job.meta.get("strokes", {}), recipe.get("stereo", []), job.train
     )
     stats["tracking"] = records
     stats["pairs"] = [
@@ -167,5 +167,13 @@ def refine(job, path):
 
         stats = dress_part(s, job._probe(), data, recipe["dress_part"])
         (folder / "dressing.json").write_text(json.dumps(stats, indent=2))
+    if "forward_wave" in recipe:
+        from .drape import forward_wave
+
+        with np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz") as fitted:
+            report = forward_wave(
+                s, job._probe(), data, fitted["curves"], **recipe["forward_wave"]
+            )
+        (folder / "drape.json").write_text(json.dumps(report, indent=2))
     save_curves(folder / "groom.npz", data)
     job.check(folder)
