@@ -5,7 +5,7 @@ Reconstruct rooted hair on a masked triangle mesh using calibrated images, a Gau
 ```text
 RGB + hair alpha + cameras  -->  anisotropic 3D Gaussians
                                        |
-masked host  -->  estimated part + covariance streamlines
+masked host  -->  estimated part + measured streamlines
                                        |
 optional strokes + bounds   -->  multi-view guide fitting
                                        |
@@ -68,12 +68,17 @@ curvilinear-groom run capture.json --device cuda
 curvilinear-groom export capture.json --blender blender
 ```
 
-Omit the device flag for CPU. The run command reuses a supplied field or a local splats.npz. If neither exists it fits a field. It then runs volume, fit, optimize, groom and finish. Each stage is also callable separately. Use a fresh job folder for different inputs.
+Omit the device flag for CPU. The run command reuses a supplied field or a local splats.npz. If neither exists it fits a field. It then runs flow, volume, fit, optimize, groom and finish. Each stage is also callable separately. Use a fresh job folder for different inputs.
 
-- **Guide fitting.** Scalp rays sample optical mass. A low-mass channel with changes in the signless orientation tensor suggests the part. Supported shaft traces integrate the principal covariance field in both directions and attach to eligible faces. Optional `auto_seed.count` budgets proposals. `auto_seed` and `fit` invoke the same stage. Both retain automatic guides when strokes are present. The manual guides come first to preserve legacy guide indices. Supplied part or height controls affect their own depth interval. Look at bounds.json, style.json and initial.npz.
-- **Optimization.** Natural cubic offsets use arc length, at least 11 knots and a cap at the sample count for long guides. The batched objective penalizes second differences. CUDA defaults to four training views per update and 224 to 448 resolution. Evaluation stays at the starting resolution. Adjust `optimization.knot_mm`, `batch` (1–8) and `fine` to control work.
+- **Strand directions.** The flow stage measures direction in up to 160 training views and stores it in flow.npz. Filters at 24 angles produce tangent observations. Weak observations receive a bounded boost from aligned ridges within a 5×5 patch. The axis closest to the visible tangent planes estimates strand direction. flow.json reports separate held-out angles for this field and for the Gaussian covariance axes. Earlier staged jobs without flow.npz can still finish through the covariance fallback.
+- **Measured guides.** Guides are streamlines of the measured directions, grown both ways from evenly spread seeds, trimmed where several cameras show clear skin or backdrop, continued along their neighbors where they were cut short, and seated with a quintic bridge. Unsupported stations can borrow a bounded displacement from four neighboring guides on the same side of the part. A contrast ridge in overhead views locates the part where directions separate. Elastic fairing and a direction-sensitive sheet comb prepare the free-vertex solve without moving roots, first edges or endpoints.
+- **Measured fit.** `strand_fit` moves every vertex except the follicle. The loss has asymmetric coverage, brightness, an alpha-normalized angle to the 24-angle tangents, the squared turning angle per unit length and a distance transform that brings strays back from anywhere in the image. A signed distance grid keeps strands off the head at every step. Segments divide where their ends are pulled in opposite directions. Tips grow into photographed hair and withdraw from clear backdrop. Defaults are 600 steps over 96 views at 256 then 448 pixels. Override any key of `optimization`, such as `turn` or `direction`. One guide stands for about a hundred hairs, so both weights are larger than those published for single strands.
+- **Hair share.** Trilinear mass fitting distributes strands among viable guides. On long styles, opacity and projected cross section estimate front demand. A second allocation after seating transfers whole paths within scalp area limits. It keeps at least one representative of each participating clump and the majority of each rear patch. Unsupported transfers are left unfilled.
+- **Covariance guides.** Without measured directions, scalp rays sample optical mass. A low-mass channel with changes in the signless orientation tensor suggests the part. Supported shaft traces integrate the principal covariance field in both directions and attach to eligible faces. Optional `auto_seed.count` budgets proposals. `auto_seed` and `fit` invoke the same stage. Both retain automatic guides when strokes are present. The manual guides come first to preserve legacy guide indices. Supplied part or height controls affect their own depth interval. Look at bounds.json, style.json and initial.npz.
+- **Spline optimization.** Covariance guides and existing jobs keep the spline fit. Natural cubic offsets use arc length, at least 11 knots and a cap at the sample count for long guides. The batched objective penalizes second differences. CUDA defaults to four training views per update and 224 to 448 resolution. Evaluation stays at the starting resolution. Adjust `optimization.knot_mm`, `batch` (1–8) and `fine` to control work.
 - **Growth and finish.** Measured flow, the host surface and support volume guide root departure, shoulder placement, and the rear envelope. Spacing relaxes crowded samples while preserving the seated edge. `settling` can adjust `margin_mm`, `spacing_mm`, `threshold` and `max_move_mm`. Distance-based taper preserves mass through long bends. The part fades into the whorl.
-- **Refinement.** Finish includes Hungarian crossing exchange, frontal tangent variation and training-only optical screening of measured arcs and rear infill. The automatic part arch target is 6.5 mm at unit scale, measured along the local scalp normal. Eligible shoulder hosts receive a final front drape from fitted guides on each supported side. Below the host, the hem follows measured terminal support. A horizontal density transfer spreads the inner curtain into neighboring gaps with rear splat support. The finished archive is groom.npz. Inspect check.json, growth/clearance.json and the production directory for the generated plan, screening decisions, dressing and drape reports. Clearance includes all shaft edges and an unseated radius test against excluded triangles at the root. This is a static host check. Spacing does not guarantee pairwise hair separation.
+- **Refinement.** Finish includes Hungarian crossing exchange, frontal tangent variation and training-only optical screening of measured arcs and rear infill. Measured roots use staggered seats, a paired trajectory exchange and field-aligned dimensional arches. Fresh seats get new UV and tile bindings. The covariance fallback keeps its normal-height target and terminal support correction. The finished archive is groom.npz. Inspect check.json, growth/clearance.json and the production directory for the generated plan, screening decisions, dressing and drape reports. Clearance includes all shaft edges and an unseated radius test against excluded triangles at the root. This is a static host check. Spacing does not guarantee pairwise hair separation.
+- **Body.** When the photographs show only a head, set `mesh` to the head and neck and `body` to the whole bust. The bust must start with the same triangles. Hair grows against what was photographed, then the drape stage lays it over the shoulders and rechecks clearance. The photographed version stays in undraped.npz. For sufficiently long rear locks an interior Laplace field guides a bounded depth redistribution. body.json records which proposals cleared the host. Clear pixels where the missing body would stand hide the hair behind it and are not counted against that hair.
 - **Pigment.** With normalized splat `rgb` (N,3) the relative preset estimates a diffuse palette. Clump-smoothed local chromaticity modulates the root, shaft and tip. Luminance is constrained to increase or stay level. An explicit `color_mode` of `flat` retains the configured palette. Blender reads curve attributes with `reviewed_material(gradient=True, tips=True)` for the three-anchor ramp. Older consumers retain the shaft color. Apply `boundary_fade` before the per-corner scalp mask to soften excluded edges.
 
 Upright hanging hair is the best-supported case. Horizontal styles, braids, severe occlusion and isotropic fields can require extra traces. Align the collision host and supply its binary masks before running.
@@ -151,12 +156,14 @@ Export writes export/lines.json with schema curvilinear.lss/1, a GLB with hidden
 
 The first edge is swept at full radius from the follicle itself against every face outside the declared growth domain. This closes the sub-millimetre seating exception at mask boundaries. Finish counts rejected roots and check repeats the test on the saved geometry.
 
-## CPU reconstruction studies
+## Measurement and validation
 
-[Measured shell to seated fibers](docs/MATH_NEXT.md) describes the optional
-transport, field, root, guide and settling modules. The experiments directory
-contains reproducible CPU ablations. These modules have no effect on the
-standard pipeline unless explicitly called.
+[Measured shell to seated fibers](docs/MATH_NEXT.md) describes the default
+transport, field, root and guide stages and the separate CPU experiments.
+Full-density XPBD remains opt-in. The eval_strands module reports 3D precision,
+recall and best-strand consistency against registered curves. Declare the
+reference, sampling, units, direction convention and tolerances. Images alone
+cannot supply 3D strand ground truth.
 
 ## References
 

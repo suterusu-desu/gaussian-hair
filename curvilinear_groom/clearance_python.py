@@ -4,6 +4,8 @@ As in the native probe, a single face intersects an affine-radius segment in
 one closed interval. Minimize the convex gap and then bisect both boundaries.
 """
 
+import itertools
+
 import numpy as np
 
 from .strand_binding import triangle_feet
@@ -72,7 +74,7 @@ def query(vertices, triangles, p, radius, mode):
     spans = np.full((n, 2), -1.0)
     for row, curve in enumerate(p):
         arc = 0.0
-        for j, (a, b) in enumerate(zip(curve[:-1], curve[1:], strict=True)):
+        for j, (a, b) in enumerate(itertools.pairwise(curve)):
             r, s = radius[row, j : j + 2]
             length = np.linalg.norm(b - a)
             start = (

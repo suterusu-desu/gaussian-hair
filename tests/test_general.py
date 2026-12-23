@@ -32,7 +32,7 @@ def test_derived_frame_translates_and_scales():
     q = GroomConfig.derive(shifted, hairline(shifted))
     for k in vars(q):
         if k.endswith(("_x", "_y", "_z")):
-            delta = 0 if k == "side_x" else dict(x=45, y=90, z=10)[k[-1]]
+            delta = 0 if k == "side_x" else {"x": 45, "y": 90, "z": 10}[k[-1]]
             assert getattr(q, k) == pytest.approx(getattr(config, k) * 1.3 + delta)
     assert GroomConfig.classic().top_y == -45
     assert GroomConfig.classic().back_stop_y == 99
@@ -76,14 +76,14 @@ def test_capture_provenance(tmp_path):
         scalp=[1] * 3,
         exclude=[0] * 3,
     )
-    m = dict(
-        training_frames="frames.npy",
-        mattes="m.npy",
-        scene_npz="c.npz",
-        mesh="head.npz",
-        train=[0, 1],
-        hold=[3],
-    )
+    m = {
+        "training_frames": "frames.npy",
+        "mattes": "m.npy",
+        "scene_npz": "c.npz",
+        "mesh": "head.npz",
+        "train": [0, 1],
+        "hold": [3],
+    }
     path = tmp_path / "capture.json"
     path.write_text(json.dumps(m))
     c = Capture(path)

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+from copy import copy
 from pathlib import Path
 
 import numpy as np
@@ -20,17 +21,27 @@ from .hair_lod import write_lines
 from .hair_motion import witness
 from .hair_volume import Capture, Volume, validate_views
 from .hair_wisps import split_ends
+from .raycast import EmbreeScene, TriangleMesh
 from .strand_clearance import Probe
 
 
-def excluded_seats(mesh, probe, points, radii):
-    """The seating exception applies only on the growth surface, in mm."""
+def excluded_seats(mesh, probe, points, radii, *, body=None):
+    """Restrict the seating exception to unchanged growth triangles, in mm."""
     _, allowed = domain(mesh)
+    v, t = mesh["vertices"], mesh["triangles"]
+    if body is not None:
+        # A cut host can have a closing cap where the uncut bust continues.
+        # A reused face index alone does not authorize a different triangle.
+        candidates = np.flatnonzero(allowed[: len(body.t)])
+        same = (v[t[candidates]] == body.v[body.t[candidates]]).all((1, 2))
+        v, t = body.v, body.t
+        allowed = np.zeros(len(t), bool)
+        allowed[candidates[same]] = True
     if allowed.all():
         return np.zeros(len(points), bool)
     hits = probe.query(
-        mesh["vertices"] * 0.001,
-        mesh["triangles"][~allowed],
+        v * 0.001,
+        t[~allowed],
         points[:, :2] * 0.001,
         radii[:, :2] * 0.001,
         seated=False,
@@ -108,6 +119,7 @@ class Pipeline:
         """From calibrated inputs to the checked, refined default groom."""
         if "splats" not in self.meta and not (self.root / "splats.npz").exists():
             self.gaussians()
+        self.flow()
         self.volume()
         self.fit()
         self.optimize()
@@ -130,9 +142,49 @@ class Pipeline:
             np.linspace(0, len(self.train) - 1, min(count, len(self.train)), dtype=int)
         ].tolist()
 
-    def volume(self):
-        m = self.meta
-        a = load(self.root / m.get("splats", "splats.npz"))
+    def flow(self):
+        """Measure strand directions in the training photographs."""
+        from .flow import disagreement, measure
+
+        a = self.field()
+        width = np.ptp(self.mesh["vertices"][domain(self.mesh)[0], 0])
+        scale = width / 146
+        rows = self.meta.get("flow_views", self.views(160))
+        if not set(rows) <= set(self.train):
+            raise ValueError("Strand directions need training rows")
+        found = measure(self.capture, self.mesh, a, rows, scale)
+        np.savez(self.root / "flow.npz", **found)
+        axes = np.linalg.eigh(a["cov"][found["index"]])[1][:, :, 2]
+        report = {"manifest": self.tag, "views": rows, "points": len(found["x"])}
+        packed = dict(found, direction=axes)
+        for name, field in (("measured", found), ("covariance", packed)):
+            report[name + "_degrees"] = disagreement(
+                self.capture, self.mesh, a, field, self.hold, scale
+            )
+        save(self.root / "flow.json", report)
+        print(
+            {k: float(np.mean(v)) for k, v in report.items() if k.endswith("degrees")},
+            flush=True,
+        )
+
+    def steps(self):
+        measured = (self.root / "flow.npz").exists()
+        return self.meta.get("steps", 600 if measured else 100)
+
+    def fitted(self):
+        """The optimized guides."""
+        return self.root / f"fit-{self.steps()}.npz"
+
+    def measured(self):
+        path = self.root / "flow.npz"
+        if not path.exists():
+            return None
+        if json.loads((self.root / "flow.json").read_text())["manifest"] != self.tag:
+            raise ValueError("Changed manifest, measure strand directions again")
+        return load(path)
+
+    def field(self):
+        a = load(self.root / self.meta.get("splats", "splats.npz"))
         if "train" not in a:
             raise ValueError(
                 "Declare upstream Gaussian training row IDs in the splat archive"
@@ -140,8 +192,17 @@ class Pipeline:
         validate_views(len(self.capture.frames), a["train"].tolist(), self.hold)
         if not set(a["train"]) <= set(self.train):
             raise ValueError("Foreign training views")
+        return a
+
+    def volume(self):
+        m = self.meta
+        a = self.field()
         v = Volume.build(
-            self.capture, a, m.get("volume", self.views(48)), m.get("voxel_mm", 2.5)
+            self.capture,
+            a,
+            m.get("volume", self.views(48)),
+            m.get("voxel_mm", 2.5),
+            self.measured(),
         )
         v.save(self.root / "volume.npz")
         save(
@@ -161,6 +222,9 @@ class Pipeline:
         from .auto_seed import boundary, defaults, local_bounds
 
         inferred = boundary(self.mesh, v)
+        flow = self.measured()
+        if flow is not None and (self.root / "part.json").exists():
+            inferred["part_x_by_z"] = json.loads((self.root / "part.json").read_text())
         bounds = local_bounds(inferred, self.meta.get("bounds", {}))
         save(self.root / "bounds.json", bounds)
         style = defaults(
@@ -169,8 +233,12 @@ class Pipeline:
             self.meta.get("style", {}),
             self.root / self.meta.get("splats", "splats.npz"),
         )
-        s = Scalp(self.mesh, v, bounds, style)
+        s = Scalp(self.mesh, v, bounds, style, measured=flow is not None)
         save(self.root / "style.json", vars(s.config))
+        if s.measured and "body" in self.meta:
+            body = self.standing(s)
+            s.torso = EmbreeScene()
+            TriangleMesh(s.torso, body.v.astype("f4"), body.t.astype("i4"))
         return v, s
 
     def auto_seed(self):
@@ -180,13 +248,31 @@ class Pipeline:
     def fit(self):
         from .auto_seed import combine, seed
 
-        v, s = self.surface()
-        initial = seed(
-            s,
-            v,
-            load(self.root / self.meta.get("splats", "splats.npz")),
-            self.meta.get("auto_seed", {}).get("count", 180),
-        )
+        flow = self.measured()
+        source = load(self.root / self.meta.get("splats", "splats.npz"))
+        options = self.meta.get("auto_seed", {})
+        if flow is None:
+            v, s = self.surface()
+            initial = seed(s, v, source, options.get("count", 180))
+        else:
+            from . import flow_guides
+
+            scene = Volume(**load(self.root / "volume.npz"))
+            scene = Scalp(self.mesh, scene).scene
+            width = np.ptp(self.mesh["vertices"][domain(self.mesh)[0], 0])
+            line = flow_guides.part_line(
+                self.capture, self.mesh, scene, flow, self.train, width / 146
+            )
+            save(self.root / "part.json", line.tolist())
+            v, s = self.surface()
+            initial = flow_guides.seed(
+                s,
+                flow,
+                source,
+                options.get("count", 1600),
+                self.capture,
+                self.views(28),
+            )
         if self.meta.get("strokes"):
             p, h, w, g, confidence, view = lift_strokes(
                 self.meta["strokes"], self.capture, v, s
@@ -216,6 +302,22 @@ class Pipeline:
 
         _, s = self.surface()
         m = self.meta
+        if s.measured:
+            from .strand_fit import fit
+
+            fit(
+                self.capture,
+                s,
+                self._probe(),
+                load(self.root / "initial.npz"),
+                self.root,
+                self.device,
+                self.train,
+                self.hold,
+                self.steps(),
+                {"skip": m.get("skip", []), **m.get("optimization", {})},
+            )
+            return
         optimize(
             self.capture,
             s,
@@ -223,7 +325,7 @@ class Pipeline:
             self.root,
             self.device,
             m.get("size", 224 if self.device == "cuda" else 128),
-            m.get("steps", 100),
+            self.steps(),
             m.get("kernel", "beta"),
             self.train,
             self.hold,
@@ -242,9 +344,13 @@ class Pipeline:
         rng = np.random.default_rng(47)
         probe = self._probe()
         poses = {"neutral": s.v * 0.001}
-        fit = load(self.root / f"fit-{m.get('steps', 100)}.npz")
+        fit = load(self.fitted())
         sections = m.get("sections", True)
         views = m.get("prune", self.views(12))
+        if s.measured:
+            from .supply import curtain_target
+
+            s.curtain = curtain_target(s.config, self.field())
         q, h, b, owner = bundles(
             s, fit, probe, rng, m.get("bundles", 15000), sections, m.get("profile")
         )
@@ -284,9 +390,14 @@ class Pipeline:
     def finish(self):
         if (self.root / "export").exists():
             raise FileExistsError("Preserve the exported groom in its current job")
+        (self.root / "undraped.npz").unlink(missing_ok=True)
         v, s = self.surface()
         rng = np.random.default_rng(374)
         sections = self.meta.get("sections", True)
+        if s.measured:
+            from .supply import curtain_target
+
+            s.curtain = curtain_target(s.config, self.field())
         candidate, stats = style(s, load(self.root / "children.npz"), rng, sections)
         if self.meta.get("curls", bool(self.meta.get("contours"))):
             stats["curls"] = breakup(
@@ -321,7 +432,9 @@ class Pipeline:
         stats["settling"] = settle(
             candidate["points"], v, **self.meta.get("settling", {})
         )
-        stats["crown"] = crown(s, candidate["points"])
+        # Measured guides already carry the height of the crown.
+        if self.measured() is None:
+            stats["crown"] = crown(s, candidate["points"])
         source = load(self.root / self.meta.get("splats", "splats.npz"))
         mode = self.meta.get(
             "color_mode", "splat" if "rgb" in source and not s.config.legacy else "flat"
@@ -356,9 +469,84 @@ class Pipeline:
         if self.meta.get("refine"):
             save(self.root / "overrides.json", self.meta["refine"])
             refine(self, self.root / "overrides.json", inline=True)
+        if "body" in self.meta:
+            (self.root / "groom.npz").replace(self.root / "undraped.npz")
+            (self.root / "check.json").replace(self.root / "undraped-check.json")
+            self.drape()
+
+    def standing(self, s):
+        """The scalp on its whole body when the photographs show only the head."""
+        if "body" not in self.meta:
+            return s
+        body = load_mesh(
+            self.root / self.meta["body"], scale=self.meta.get("mm_per_unit", 1)
+        )
+        v, t = body["vertices"], body["triangles"]
+        # Root indices carry over only when both meshes share the scalp.
+        if len(t) <= s.eligible.max() or not np.array_equal(
+            v[t[s.eligible]], s.v[s.t[s.eligible]]
+        ):
+            raise ValueError("The body must begin with the triangles of the host")
+        s = copy(s)
+        s.v, s.t = v, t
+        return s
+
+    def drape(self):
+        """Lay the photographed hair over the body the photographs leave out."""
+        from .body import lay_over
+        from .hair_groom import strand_shape
+        from .refine import load_curves, save_curves
+        from .strand_clearance import check
+
+        if (self.root / "export").exists():
+            raise FileExistsError("Preserve the exported groom in its current job")
+        _, s = self.surface()
+        data = load_curves(self.root / "undraped.npz")
+        options = dict(self.meta.get("drape", {}))
+        start = options.pop("start_mm", float(s.v[:, 1].max()) - 12 * s.config.scale)
+        s = self.standing(s)
+        report = lay_over(data["points"], s.v, s.t, start, s.config.scale, **options)
+        field = self.measured()
+        if field is not None:
+            from .interior_flow import rear_grid
+            from .path_flux import Host, close_layers, layers
+
+            host = Host(
+                s.v, s.t, s.eligible, np.empty((0, 3), int), s.part, self._probe()
+            )
+            if (data["points"][:, -1, 1] > host.height).any():
+                sample, report["grid"] = rear_grid(host, field, 47)
+                report["layers"] = layers(
+                    host,
+                    data,
+                    field,
+                    np.random.default_rng(47),
+                    share=0.30,
+                    interior=sample,
+                )
+                report["depth_relaxation"] = close_layers(host, data, field)
+            del host
+        _, bad = strand_shape(data["points"])
+        report["shape_rejected"] = int(bad.sum())
+        hits, report["contacts"] = check(
+            self._probe(),
+            data["points"] * 0.001,
+            data["radii"] * 0.001,
+            data["host"],
+            s.v * 0.001,
+            s.t,
+        )
+        good = ~(bad | hits.any(1))
+        report["retained"] = int(good.sum())
+        save_curves(self.root / "groom.npz", {k: a[good] for k, a in data.items()})
+        save(self.root / "body.json", report)
+        print(report)
+        self.check()
 
     def check(self, folder=None):
         _, s = self.surface()
+        if not folder or folder == self.root:
+            s = self.standing(s) if (self.root / "undraped.npz").exists() else s
         folder = folder or self.root
         path = folder / "groom.npz"
         d = load(path)
@@ -373,7 +561,13 @@ class Pipeline:
         result = verify(path, s, probe, {"neutral": v})
         r = d["radii"].reshape(p.shape[:2]) * 0.001
         _, returns = probe.seat_contacts(v, s.t, p[:, :2] * 0.001, r[:, :2])
-        if excluded_seats(self.mesh, probe, p, d["radii"].reshape(p.shape[:2])).any():
+        if excluded_seats(
+            self.mesh,
+            probe,
+            p,
+            d["radii"].reshape(p.shape[:2]),
+            body=s if "body" in self.meta else None,
+        ).any():
             raise ValueError("Seated edge touches an excluded triangle")
         if (
             returns.any()

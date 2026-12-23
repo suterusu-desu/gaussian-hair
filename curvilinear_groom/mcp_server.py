@@ -14,11 +14,13 @@ from .pipeline import Pipeline
 STAGES = (
     "run",
     "gaussians",
+    "flow",
     "volume",
     "fit",
     "optimize",
     "groom",
     "finish",
+    "drape",
     "motion",
 )
 TOOLS = {
@@ -88,7 +90,15 @@ def manifest(root, job):
         raise ValueError("Missing host")
     assets = {
         k: m[k]
-        for k in ("mesh", "masks", "splats", "training_frames", "scene_npz", "mattes")
+        for k in (
+            "mesh",
+            "masks",
+            "body",
+            "splats",
+            "training_frames",
+            "scene_npz",
+            "mattes",
+        )
         if k in m
     }
     for key, value in assets.items():
@@ -99,7 +109,7 @@ def manifest(root, job):
         ):
             raise ValueError("Expected local asset filename")
         asset = folder / value
-        exts = (".glb", ".obj", ".npz") if key == "mesh" else (".npy", ".npz")
+        exts = (".glb", ".obj", ".npz") if key in ("mesh", "body") else (".npy", ".npz")
         if (
             asset.suffix.lower() not in exts
             or not asset.is_file()

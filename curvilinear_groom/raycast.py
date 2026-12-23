@@ -1,8 +1,10 @@
 """Metric first-hit rays."""
 
 import numpy as np
-from embreex.mesh_construction import TriangleMesh as TriangleMesh
-from embreex.rtcore_scene import EmbreeScene as EmbreeScene
+from embreex.mesh_construction import TriangleMesh
+from embreex.rtcore_scene import EmbreeScene
+
+__all__ = ["EmbreeScene", "TriangleMesh", "cast"]
 
 
 def cast(scene, origin, directions):

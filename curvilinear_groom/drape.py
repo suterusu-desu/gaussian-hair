@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 
-from .raycast import cast
+from .body import spread, surfaces
 
 
 def shoulder_route(
@@ -26,16 +26,12 @@ def shoulder_route(
         p = points[ids]
         mask = p[:, :, 1] >= start
         samples = p[mask]
-        rays = np.zeros_like(samples)
         changes = []
-        for origin, sign in zip(bounds, (1, -1), strict=True):
-            rays[:, 2] = sign
-            samples[:, 2] = origin
-            hit, _, distance = cast(scene, samples, rays)
-            depth = origin + sign * distance
-            delta = sign * (p[:, :, 2][mask] - depth) + margin
+        walls = surfaces(scene, samples[:, 0], samples[:, 1], *bounds)
+        for depth, sign in zip(walls, (1, -1), strict=True):
+            delta = sign * (samples[:, 2] - depth) + margin
             change = np.zeros(mask.shape)
-            change[mask] = np.where(hit >= 0, np.maximum(delta, 0), 0)
+            change[mask] = np.where(np.isfinite(depth), np.maximum(delta, 0), 0)
             changes.append(change)
         front, rear = changes
         forward = (front**2).sum(1) < (rear**2).sum(1)
@@ -64,14 +60,7 @@ def shoulder_route(
             span = max(1, np.ptp(vertices[:, 0]) * 0.35)
             offset = np.maximum(offset, carried * np.exp(-((below / span) ** 2)))
             slope = 0.5
-        for j in range(1, p.shape[1]):
-            offset[:, j] = np.maximum(
-                offset[:, j], offset[:, j - 1] - slope * distance[:, j - 1]
-            )
-        for j in range(p.shape[1] - 2, -1, -1):
-            offset[:, j] = np.maximum(
-                offset[:, j], offset[:, j + 1] - slope * distance[:, j]
-            )
+        spread(offset, np.pad(distance, ((0, 0), (1, 0))), slope)
         sigma = max(2, 15 / max(1, np.median(distance))) if hanging else 2
         smooth = gaussian_filter1d(
             maximum_filter1d(offset, int(2 * sigma) + 1, axis=1), sigma, axis=1

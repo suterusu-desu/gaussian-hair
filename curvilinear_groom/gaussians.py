@@ -100,9 +100,9 @@ def fit_field(
     shade = x.new_zeros(n, 3, requires_grad=True)
     solver = torch.optim.Adam(
         [
-            dict(params=[x], lr=0.22),
-            dict(params=[alpha, shade], lr=0.08),
-            dict(params=[shape], lr=0.044),
+            {"params": [x], "lr": 0.22},
+            {"params": [alpha, shade], "lr": 0.08},
+            {"params": [shape], "lr": 0.044},
         ]
     )
     rng = np.random.default_rng(317)

@@ -3,12 +3,14 @@
 import heapq
 
 import numpy as np
+from scipy.ndimage import map_coordinates
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import cg
 from scipy.spatial import cKDTree
 
 from .path_flux import layers, redistribute
+from .raycast import cast
 from .strand_binding import unit
 
 
@@ -150,11 +152,22 @@ def interior(mask, shell, axes, scalp, normals, down=(0, 1, 0)):
     return harmonic(mask, shell | scalp, values)
 
 
-def interpolate(roots, paths, targets, frames=None, target_frames=None):
+def interpolate(
+    roots, paths, targets, frames=None, target_frames=None, *, leave_out=False
+):
     """Interpolate root-relative paths, optionally in local row-basis frames."""
     if len(roots) < 4 or (frames is None) != (target_frames is None):
         raise ValueError("Need four guides and compatible local frames")
-    distance, idx = cKDTree(roots).query(targets, k=4)
+    if leave_out:
+        if len(roots) < 5 or not np.array_equal(roots, targets):
+            raise ValueError("Leave-one-out needs five aligned roots")
+        distance, idx = cKDTree(roots).query(targets, k=5)
+        # Coincident roots can cause a different tied index to be returned first.
+        mask = idx != np.arange(len(roots))[:, None]
+        keep = mask & (mask.cumsum(1) <= 4)
+        distance, idx = distance[keep].reshape(-1, 4), idx[keep].reshape(-1, 4)
+    else:
+        distance, idx = cKDTree(roots).query(targets, k=4)
     local = paths - paths[:, :1]
     if frames is not None:
         local = local @ frames.transpose(0, 2, 1)
@@ -177,3 +190,81 @@ def transport_interior(host, groom, field, rng, sample):
         "transfer": redistribute(host, groom, field, rng),
         "layers": layers(host, groom, field, rng, interior=sample),
     }
+
+
+def rear_grid(host, field, seed):
+    """Fitted posterior columns. No inferred constraints on the lower neck."""
+    w = host.width
+    origin = host.center + w * np.array([-0.50, 0, 0])
+    step = w / 32
+    shape = (33, int((host.height - origin[1]) / step) + 1, 48)
+    grid = np.moveaxis(np.indices(shape), 0, -1) * step + origin
+    xy = grid[:, :, 0, :2].reshape(-1, 2)
+    ray = np.column_stack([xy, np.full(len(xy), host.v[:, 2].max() + w)])
+    face, _, dist = cast(host.scene, ray, np.tile([0.0, 0.0, -1.0], (len(xy), 1)))
+    z = ray[:, 2] - dist
+    x = field["x"]
+    candidates = np.flatnonzero(x[:, 2] > origin[2] + w * 0.25)
+    neighborhoods = cKDTree(x[candidates, :2]).query_ball_point(xy, w * 0.055)
+    upper = np.full(len(xy), -np.inf)
+    sample = np.zeros(len(xy), int)
+    for i, ids in enumerate(neighborhoods):
+        if len(ids) < 5 or face[i] < 0:
+            continue
+        idx = candidates[ids]
+        upper[i] = np.percentile(x[idx, 2], 90)
+        sample[i] = idx[
+            np.argmin(np.linalg.norm(x[idx] - np.r_[xy[i], upper[i]], axis=1))
+        ]
+    depth = grid[..., 2].reshape(len(xy), -1)
+    mask = (depth >= z[:, None]) & (depth <= upper[:, None])
+    mask[mask.sum(1) < 3] = False
+    mask = mask.reshape(shape)
+    shell = mask & ~np.roll(mask, -1, axis=2)
+    shell[:, :, -1] = mask[:, :, -1]
+    inner = mask & ~np.roll(mask, 1, axis=2)
+    inner[:, :, 0] = mask[:, :, 0]
+    scalp = inner.copy()
+    valid = np.zeros(len(face), bool)
+    valid[face >= 0] = host.cell[face[face >= 0]] >= 0
+    scalp &= valid.reshape(shape[:2])[..., None]
+    axes = np.zeros_like(grid)
+    normals = np.zeros_like(grid)
+    idx = sample[shell.any(2).ravel()]
+    shell_xyz = grid[shell]
+    if not len(idx):
+        return None, {"voxels": 0, "shell": 0}
+    axes[shell] = sign_axes(
+        shell_xyz, field["direction"][idx], seed=seed, max_distance=step * 3
+    )
+    normals[scalp] = host.normals(face[scalp.any(2).ravel()])
+    solution = interior(mask, shell, axes, scalp, normals)
+    residual = np.zeros_like(solution)
+    for axis in range(3):
+        for sign in (-1, 1):
+            ok = mask & np.roll(mask, sign, axis)
+            np.moveaxis(ok, axis, 0)[0 if sign == 1 else -1] = False
+            residual[ok] += (np.roll(solution, sign, axis) - solution)[ok]
+    free = mask & ~(shell | scalp)
+    stats = {
+        "voxels": int(mask.sum()),
+        "shell": int(shell.sum()),
+        "scalp": int(scalp.sum()),
+        "max_residual": float(abs(residual[free]).max(initial=0.0)),
+        "trials": 100,
+    }
+
+    def sample_grid(points):
+        coords = ((points - origin) / step).T
+        v = np.column_stack(
+            [
+                map_coordinates(channel, coords, order=1)
+                for channel in solution.transpose(3, 0, 1, 2)
+            ]
+        )
+        stats.update(
+            queries=len(v), supported=int((np.linalg.norm(v, axis=1) > 0.1).sum())
+        )
+        return v
+
+    return sample_grid, stats

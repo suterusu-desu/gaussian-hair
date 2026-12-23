@@ -353,8 +353,77 @@ def follow_flow(volume, paths, strength):
     return paths + strength * drift
 
 
+def covered(scalp, primary, rng, count):
+    """Roots by area under the locks, each following a nearby arc downstream."""
+    cfg = scalp.config
+    t = np.linspace(0, 1, primary.shape[1])[None, :]
+    h = rng.choice(len(scalp.prob), count, p=scalp.prob)
+    r, h, b = attach(scalp, scalp.centers[h], rng, 0.0)
+    cut = primary.shape[1] * 2 // 3
+    tree = cKDTree(primary[:, :cut].reshape(-1, 3))
+    _, near = tree.query(r, k=10)
+    chosen = near[np.arange(count), rng.integers(0, 10, count)]
+    guide, index = np.divmod(chosen, cut)
+    start = index[:, None] / (primary.shape[1] - 1)
+    u = start + (1 - start) * t * rng.uniform(
+        0.93 if cfg.cohesion else 0.68, 1.02, (count, 1)
+    )
+    q = sample(primary[guide], u)
+    q += scatter(q, rng, rng.uniform(0.4, 4, (count, 1, 1)), 1.25 * (1 - cfg.cohesion))
+    q = place_roots(q, r, scalp.normal[h], 3.5)
+    return q, r, h, b, guide
+
+
+def settle_locks(scalp, probe, p, root, host, bary, owners, profile=None):
+    """Follow the local field, then clear the host."""
+    cfg = scalp.config
+    if cfg.flow_strength and scalp.volume.orientation is not None:
+        for start in range(0, len(p), 1024):
+            sl = slice(start, start + 1024)
+            p[sl] = follow_flow(scalp.volume, p[sl], cfg.flow_strength)
+    if not profile or "shoulder_y_mm" not in profile:
+        from .drape import shoulder_level, shoulder_route
+
+        level = shoulder_level(scalp)
+        if level is not None:
+            shoulder_route(scalp.scene, scalp.v, p, level, 7 * cfg.scale)
+    if profile:
+        from .drape import conform
+
+        conform(scalp, p, profile)
+    p = clearance_margin(probe, scalp, p, scalp.normal[host], root)
+    return p, host, bary, owners
+
+
 def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
     """Outer photographic guides and shorter inferred fibers under them."""
+    if getattr(scalp, "measured", False):
+        from .supply import supply
+
+        # Roots by area keep unphotographed scalp covered under the locks.
+        inner = round(count * 0.15)
+        primary = primary_curves(fit["curves"], scalp.centers[fit["host"]])
+        q, r, h, b, guide = covered(scalp, primary, rng, inner)
+        p, root, host, bary, owners = supply(
+            scalp,
+            probe,
+            primary,
+            fit["host"],
+            fit["width"],
+            rng,
+            count - inner,
+            (q, inner / count),
+        )
+        return settle_locks(
+            scalp,
+            probe,
+            np.concatenate([p, q]),
+            np.concatenate([root, r]),
+            np.r_[host, h],
+            np.concatenate([bary, b]),
+            np.r_[owners, guide],
+            profile,
+        )
     part_count = round(count * scalp.config.part_fraction)
     if part_count:
         # An isolated patch or side shave may have no supported crown.
@@ -424,20 +493,7 @@ def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
     p = place_roots(p, root, scalp.normal[host], 4.0)
     # Sample the concealed undercoat by area and graded root occupancy.
     # Follow the nearest fitted downstream arc (not necessarily its own follicle).
-    h = rng.choice(len(scalp.prob), inner, p=scalp.prob)
-    r, h, b = attach(scalp, scalp.centers[h], rng, 0.0)
-    cut = primary.shape[1] * 2 // 3
-    tree = cKDTree(primary[:, :cut].reshape(-1, 3))
-    _, near = tree.query(r, k=10)
-    chosen = near[np.arange(inner), rng.integers(0, 10, inner)]
-    guide, index = np.divmod(chosen, cut)
-    start = index[:, None] / (primary.shape[1] - 1)
-    u = start + (1 - start) * t * rng.uniform(
-        0.93 if cfg.cohesion else 0.68, 1.02, (inner, 1)
-    )
-    q = sample(primary[guide], u)
-    q += scatter(q, rng, rng.uniform(0.4, 4, (inner, 1, 1)), 1.25 * (1 - cfg.cohesion))
-    q = place_roots(q, r, scalp.normal[h], 3.5)
+    q, r, h, b, guide = covered(scalp, primary, rng, inner)
     p = np.concatenate([p, q])
     root = np.concatenate([root, r])
     host = np.concatenate([host, h])
@@ -462,22 +518,7 @@ def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
         bary = np.concatenate([bary, weights])
         root = np.concatenate([root, locks[:, 0]])
         owners = np.r_[owners, source]
-    if cfg.flow_strength and scalp.volume.orientation is not None:
-        for start in range(0, len(p), 1024):
-            sl = slice(start, start + 1024)
-            p[sl] = follow_flow(scalp.volume, p[sl], cfg.flow_strength)
-    if not profile or "shoulder_y_mm" not in profile:
-        from .drape import shoulder_level, shoulder_route
-
-        level = shoulder_level(scalp)
-        if level is not None:
-            shoulder_route(scalp.scene, scalp.v, p, level, 7 * cfg.scale)
-    if profile:
-        from .drape import conform
-
-        conform(scalp, p, profile)
-    p = clearance_margin(probe, scalp, p, scalp.normal[host], root)
-    return p, host, bary, owners
+    return settle_locks(scalp, probe, p, root, host, bary, owners, profile)
 
 
 def children(scalp, p, rng, copies, sections=False):
@@ -515,11 +556,13 @@ def children(scalp, p, rng, copies, sections=False):
     return strand, host, bary, owner
 
 
-def photograph_support(capture, scalp, curves, views):
+def photograph_support(capture, scalp, curves, views, vote=False):
     """Reject lock candidates with a sustained run in clear skin or backdrop.
 
     Perform the visibility test against the entire calibrated head. A modest
     dilation accommodates the slight view-dependent changes in the capture.
+    With `vote` a station counts only where a quarter of the cameras that see
+    it agree, so one inconsistent photograph cannot remove a measured lock.
     """
     import cv2
 
@@ -527,23 +570,36 @@ def photograph_support(capture, scalp, curves, views):
 
     stations = curves[:, ::2].astype("f4")
     worst = np.zeros(len(curves))
+    against, seen = np.zeros((2, *stations.shape[:2]))
+
+    def longest(missing):
+        run = np.zeros(len(curves))
+        for station in missing.T:
+            run = (run + 1) * station
+            np.maximum(worst, run, out=worst)
+
     for i in views:
         W, K = capture.W[i], capture.K[i]
         frame = capture.frames[i]
         _, hair, _ = capture.observation(i)
         allowed = cv2.dilate(hair, np.ones((11, 11), "u1"))
-        zbuffer = scalp.zbuffer(W, K, frame.shape[:2])
+        # Measured locks may hang behind a body the photographs leave out.
+        zbuffer = scalp.zbuffer(W, K, frame.shape[:2], *([hair] if vote else []))
         uv, d = project(stations, W, K)
         u, v = uv.astype("i4").transpose(2, 0, 1)
         visible = (u >= 0) & (u < frame.shape[1]) & (v >= 0) & (v < frame.shape[0])
         u = u.clip(0, frame.shape[1] - 1)
         v = v.clip(0, frame.shape[0] - 1)
         visible &= observable(capture, W, stations)
-        missing = (allowed[v, u] < 0.28) & (d < zbuffer[v, u]) & visible
-        run = np.zeros(len(curves))
-        for station in missing.T:
-            run = (run + 1) * station
-            worst = np.maximum(worst, run)
+        visible &= d < zbuffer[v, u]
+        missing = (allowed[v, u] < 0.28) & visible
+        if vote:
+            seen += visible
+            against += missing
+        else:
+            longest(missing)
+    if vote:
+        longest((seen >= 2) & (against > 0.25 * seen))
     return worst
 
 
@@ -592,7 +648,9 @@ def export(
         reports[name] = stats
         failures |= bad.any(1)
     lengths, shape_bad = strand_shape(p)
-    runs = photograph_support(capture, scalp, p, views)
+    runs = photograph_support(
+        capture, scalp, p, views, vote=getattr(scalp, "measured", False)
+    )
     # Leave a fine, irregular seam on the photographed part. Suppress only
     # fibers lying across it, without moving roots after attachment.
     x, y, z = p.transpose(2, 0, 1)

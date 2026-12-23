@@ -151,26 +151,26 @@ def generate(folder):
                         .tolist(),
                     ]
                 )
-    config = dict(
-        mesh="head.npz",
-        training_frames="rgb.npy",
-        mattes="matte.npy",
-        matte_mode="supplied",
-        scene_npz="cameras.npz",
-        train=list(range(len(train))),
-        hold=list(range(len(train), len(W))),
-        bounds=dict(
-            height_by_z=[[-90, -60], [-55, -43], [-16, -25], [28, -12], [90, 40]],
-            part_x_by_z=[[-65, -18], [0, -15], [62, -12]],
-            width=4.5,
-        ),
-        style=dict(part_fraction=0.33, color=[0.31, 0.078, 0.023]),
-        strokes=traces,
-        steps=110,
-        size=128,
-        bundles=4700,
-        copies=10,
-    )
+    config = {
+        "mesh": "head.npz",
+        "training_frames": "rgb.npy",
+        "mattes": "matte.npy",
+        "matte_mode": "supplied",
+        "scene_npz": "cameras.npz",
+        "train": list(range(len(train))),
+        "hold": list(range(len(train), len(W))),
+        "bounds": {
+            "height_by_z": [[-90, -60], [-55, -43], [-16, -25], [28, -12], [90, 40]],
+            "part_x_by_z": [[-65, -18], [0, -15], [62, -12]],
+            "width": 4.5,
+        },
+        "style": {"part_fraction": 0.33, "color": [0.31, 0.078, 0.023]},
+        "strokes": traces,
+        "steps": 110,
+        "size": 128,
+        "bundles": 4700,
+        "copies": 10,
+    }
     (folder / "capture.json").write_text(json.dumps(config, indent=2))
 
 

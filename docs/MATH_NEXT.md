@@ -10,8 +10,48 @@ strip do not put any follicles inside it either.
 Conventions for the CPU experiments are mm, +Y down, +Z posterior, scalp width
 W, most inferior eligible y coordinate B. Use the actual collision body,
 including the shoulders. Body, masks, camera evidence and part are immutable.
-These are opt-in reconstruction experiments. Rebind appearance after topology
-changes. Never export old UVs against new attachments.
+### Default reconstruction and research controls
+
+The default measured path now uses image-plane fusion with weak-patch recovery,
+same-bank leave-one-out interpolation, constrained elastic fairing, multimodal
+sheet combing, guide supply and discrete transfer after seating. Opposite
+crossings swap as pairs. An area deficit can pull a surplus follicle into a
+part slot. UV and tile attributes are recomputed after attachment changes.
+The final arch proposal and the post-drape rear field pass both require
+physical clearance. Two projections of the part integrate strand diameter
+times projected length per unit area. The oblique projection catches gaps
+along a sloping frontal bank that the vertical one misses. Underfilled
+areas can borrow a root from a saturated bank on the same side, retaining
+the donor's distal stations. A sparse subset of outer fibers can lift along
+observed normals. After draping, a capacity-limited adjustment redistributes
+inner paths across sparse transverse depth intervals behind the neck.
+Full-density XPBD, macro-guide dynamics, alternative direction estimators
+and benchmark-only perturbations stay opt-in.
+
+Inspect flow.json for measured versus packed axes, fit.json for guide losses,
+production/arches.json for transfer and reattachment, and body.json for
+post-drape depth redistribution. Final fiber agreement must be evaluated
+separately. Evaluate the free and dressed archives against the same cameras
+and keep all fitting rows disjoint from evaluation.
+
+### Gaussian input quality
+
+The bundled gaussians.fit_field is a compact fixed-count bootstrap for a
+hair matte. Its bounded Cholesky factor, fixed resolution and RGB-only shading
+limit fine detail. It does not train a view-dependent full head. Prefer a
+calibrated upstream field when available. Supply positions and covariance in
+mm and mm², opacity, optional diffuse RGB and explicit training indices.
+Separate the host from hair before importing a full-head fit.
+
+For a larger upstream fit, accumulate projected position-gradient magnitudes
+by visible sample. Split broad high-error ellipsoids along their long axis
+and clone compact high-error ones under a hard population budget. Preserve
+transmission at coincident clones with child opacity 1 − √(1 − a), prune
+weak samples and carry optimizer moments only for unchanged rows. These
+operations, a multiscale reconstruction loss and a pixel-footprint schedule
+are candidates for a future scalable backend in gaussians.py. A direction
+penalty on every Gaussian would also reshape non-hair features. Restrict
+such penalties to verified hair samples and evaluate on separate views.
 
 ## 1. Transport before smoothing
 

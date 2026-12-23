@@ -195,9 +195,16 @@ def optimize(
             break
         if len(queue) < min(batch, len(train)):
             queue = rng.permutation(train).tolist()
-        loss = torch.stack(
-            [evaluate(queue.pop())[0] for _ in range(min(batch, len(train)))]
-        ).mean(0)
+        rows = [queue.pop() for _ in range(min(batch, len(train)))]
+        solver.zero_grad()
+        # One view at a time. The mean gradient is unchanged and only a single
+        # image graph is held, which matters with several hundred long guides.
+        for i in rows:
+            error = evaluate(i)[0] @ tensor([1, 0.55, 0.8]) / len(rows)
+            if not torch.isfinite(error):
+                raise ValueError("Non-finite splatting loss")
+            error.backward(retain_graph=True)
+            del error
         prior = (
             offset.square().mean() * 0.001
             + offset.diff(n=2, dim=1).square().mean()
@@ -205,11 +212,7 @@ def optimize(
             + log_width.square().mean() * 0.12
             + shade.square().mean() * 0.3
         )
-        error = loss @ tensor([1, 0.55, 0.8]) + prior
-        if not torch.isfinite(error):
-            raise ValueError("Non-finite splatting loss")
-        solver.zero_grad()
-        error.backward()
+        prior.backward()
         solver.step()
         if step == round(steps * 0.7):
             for group in solver.param_groups:

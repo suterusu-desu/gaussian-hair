@@ -78,7 +78,7 @@ def propose(job, recipe, folder, source=None):
     labels[protected] = -2
     stereo_count = len(stats["stereo"])
     print("Stereo candidates", sum(a["selected"] for a in stats["stereo"]), flush=True)
-    fit = np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz")["curves"]
+    fit = np.load(job.fitted())["curves"]
     for j, (guide, lo, hi, count, width) in enumerate(recipe.get("arcs", [])):
         if not (
             0 <= guide < len(fit) and 0 <= lo < hi <= 1 and count > 0 and width > 0
@@ -125,17 +125,22 @@ def refine(job, path=None, *, inline=False):
             "Preserve the exported groom and refine in a fresh directory"
         )
     _, s = job.surface()
-    fit = np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz")["curves"]
+    fit = np.load(job.fitted())["curves"]
     if automatic:
         with np.load(source) as data:
             plan = derive(s, fit, job.views(12), len(data["host"]))
+        if s.measured:
+            # The measured branch applies the field-guided arch after optical screening.
+            plan["dress_part"].pop("arch_mm")
+            # Allow low crossings to shade the part naturally. Only cut high bridges.
+            plan["dress_part"]["seam_mm"] = 5.0 * s.config.scale
         path = folder / "plan.json"
         path.write_text(json.dumps(plan, indent=2))
     recipe = settings(job, path)
     stamp = hashlib.sha256()
     for f in (
         source,
-        job.root / f"fit-{job.meta.get('steps', 100)}.npz",
+        job.fitted(),
         Path(path),
     ):
         with f.open("rb") as stream:
@@ -188,7 +193,7 @@ def refine(job, path=None, *, inline=False):
     if "forward_wave" in recipe:
         from .drape import forward_wave
 
-        with np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz") as fitted:
+        with np.load(job.fitted()) as fitted:
             report = forward_wave(
                 s, job._probe(), data, fitted["curves"], **recipe["forward_wave"]
             )
@@ -206,7 +211,7 @@ def refine(job, path=None, *, inline=False):
         candidate = p.copy()
         from .production import spread_curtain
 
-        changed = round_ends(s, candidate, fit)
+        changed = 0 if s.measured else round_ends(s, candidate, fit)
         curtain = spread_curtain(s, candidate) if changed else 0
         _, bad = strand_shape(candidate)
         p[~bad] = candidate[~bad]
@@ -221,6 +226,26 @@ def refine(job, path=None, *, inline=False):
                 indent=2,
             )
         )
+    if automatic and s.measured:
+        from .banks import finish_banks
+        from .config import domain
+        from .path_flux import Host, redistribute
+        from .root_throat import dimensional_arch, pair_crossings, rebind
+        from .supply import curtain_target
+
+        excluded = ~domain(job.mesh)[1]
+        host = Host(s.v, s.t, s.eligible, s.t[excluded], s.part, job._probe())
+        field = job.measured()
+        rng = np.random.default_rng(47)
+        curtain = curtain_target(s.config, job.field())
+        edits = {}
+        if curtain is not None:
+            edits["transport"] = redistribute(host, data, field, rng, curtain=curtain)
+        edits["pairing"] = pair_crossings(host, data)
+        edits["slots"] = rebind(host, data, rng)
+        roots = {**dimensional_arch(host, data, field), **edits}
+        roots["banks"] = finish_banks(host, data, field, s)
+        (folder / "arches.json").write_text(json.dumps(roots, indent=2))
     save_curves(output / "groom.npz", data)
     del data, src, s
     job.check(output)

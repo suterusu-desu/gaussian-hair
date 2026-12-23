@@ -1,7 +1,4 @@
-"""CPU experiments in discrete path transport and elastic scalp emergence.
-
-Inputs use millimetres, +Y down, +Z posterior. No production import hooks.
-"""
+"""Discrete path transport and root attachment in mm, +Y down, +Z posterior."""
 
 from dataclasses import dataclass
 
@@ -280,7 +277,7 @@ def support_score(paths, field, width):
     return np.asarray(scores)
 
 
-def redistribute(host, g, field, rng):
+def redistribute(host, g, field, rng, *, curtain=None):
     """Optimize a bounded stock of guide paths rather than unrendered fractional weights."""
     rows, q = crossing(g["points"], host.height)
     desired = shell_flux(field, host.center, host.height, 0.04 * host.width)
@@ -291,10 +288,28 @@ def redistribute(host, g, field, rng):
     sector = sectors(q, host.center)
     old = np.bincount(sector, minlength=4)
     demand = quota(desired, len(rows))
-    donors = rows[(sector < 2) & (demand[sector] > old[sector])]
+    if curtain is not None:
+        # A seat near the temple is often oversubscribed. Measure what survived
+        # seating, then convert the remaining deficit to a count of whole paths.
+        from .supply import curtain_length
+
+        front, total = curtain_length(g["points"], curtain).T
+        residual = front - curtain[-1] * total
+        eligible = (sector < 2) & (residual[rows] > 0)
+        spare = (sector >= 2) & (residual[rows] < 0)
+        if residual.sum() >= 0 or not eligible.any() or not spare.any():
+            return {"status": "no supported mass deficit"}
+        gain = residual[rows[eligible]].mean() - residual[rows[spare]].mean()
+        move = min(round(-residual.sum() / gain), int(spare.sum() * 0.4))
+        demand = old.copy()
+        demand[:2] += quota(np.bincount(sector[eligible], minlength=2), move)
+        demand[2:] -= quota(old[2:], move)
+    else:
+        eligible = sector < 2
+    donors = rows[eligible & (demand[sector] > old[sector])]
     if not len(donors):
         return {"status": "no supported front deficit"}
-    bank = front_bank(host, g, donors, rng)
+    bank = front_bank(host, g, donors, rng, copies=3 if curtain is not None else 7)
     source = quota(host.measure, len(rows))
     cell = host.cell[g["host"][rows]]
     table = np.zeros((len(source), 4), int)
@@ -315,6 +330,9 @@ def redistribute(host, g, field, rng):
     costs = np.zeros_like(table, dtype=float)
     costs[:, :2] = 0.25
     limit = np.maximum((3 * source) // 2, existing.sum(1))
+    if curtain is not None:
+        # Permit a second layer locally, proportional to successful seats.
+        limit += np.minimum(np.ceil(1.3 * existing[:, :2].sum(1)).astype(int), source)
     plan = transport(source, demand, lower, upper, costs, stock_limit=limit)
     if (plan.sum(1) > limit).any():
         raise ArithmeticError("Scalp patch overload")
@@ -340,7 +358,7 @@ def redistribute(host, g, field, rng):
                 if k in ("points", "host", "bary")
                 else values[bank["donor"][take]]
             )
-        # UVs belong to the old binding. The experiment exports positions only.
+        # Refresh binding-dependent texture attributes on the host after exchange.
     return {
         "status": "solved",
         "before": old.tolist(),
@@ -462,3 +480,81 @@ def layers(host, g, field, rng, share=0.24, *, interior=None):
     bad = host.bad(trial, g["radii"][take], g["host"][take], seated=False)
     points[take[~bad]] = trial[~bad]
     return {"proposed": len(take), "accepted": int((~bad).sum())}
+
+
+def close_layers(host, g, field):
+    """Relax sparse depth intervals behind a neck without changing the outline.
+
+    Sample transverse cuts from the actual bust to robust shell depth. Transfer
+    a few neighboring interior fibers from crowded depth intervals with a
+    compact, clamped displacement. The extremal front and back paths stay put.
+    """
+    width = host.width
+    p = g["points"]
+    x0, _, z0 = host.center
+    x = x0 + width * 0.04 * np.arange(-8, 9)
+    taken = np.zeros(len(p), bool)
+    requests = []
+    for y in np.arange(
+        host.bottom + 0.19 * width, host.height - 0.35 * width, 0.09 * width
+    ):
+        rows, q = crossing(p, y)
+        if len(rows) < 128:
+            continue
+        ray = np.column_stack(
+            [x, np.full_like(x, y), np.full_like(x, host.v[:, 2].max() + width)]
+        )
+        face, _, dist = cast(host.scene, ray, np.tile([0.0, 0.0, -1.0], (len(x), 1)))
+        wall = ray[:, 2] - dist
+        shell = field["x"]
+        shell = shell[(shell[:, 2] > z0) & (abs(shell[:, 1] - y) < 0.055 * width)]
+        for col, mid in enumerate(x):
+            points = shell[abs(shell[:, 0] - mid) < 0.04 * width, 2]
+            if len(points) < 8 or face[col] < 0:
+                continue
+            span = np.percentile(points, 90) - wall[col]
+            if span < 0.16 * width:
+                continue
+            idx = np.flatnonzero(
+                (abs(q[:, 0] - mid) < 0.02 * width) & (q[:, 2] > wall[col])
+            )
+            if len(idx) < 140:
+                continue
+            depth = (q[idx, 2] - wall[col]) / span
+            bin_id = np.floor(depth * 12).astype(int)
+            levels = np.bincount(bin_id, minlength=12)
+            floor = min(16, len(idx) // 30)
+            for k in np.argsort(levels[:12]):
+                amount = floor - levels[k]
+                if amount <= 0:
+                    break
+                # Move only from overfilled intervals. Leave the silhouette fixed.
+                pool = np.flatnonzero(
+                    (levels[bin_id] > 3 * floor) & (depth < 1.0) & (~taken[rows[idx]])
+                )
+                goal = (k + 0.5) / 12
+                pool = pool[np.argsort(abs(depth[pool] - goal))[:amount]]
+                for j, u in zip(
+                    pool, np.linspace(-0.028, 0.028, len(pool)), strict=True
+                ):
+                    shift = (goal + u - depth[j]) * span
+                    if abs(shift) > 0.15 * width:
+                        continue
+                    row = rows[idx[j]]
+                    taken[row] = True
+                    levels[bin_id[j]] -= 1
+                    requests.append((row, y, shift))
+    if not requests:
+        return {"proposed": 0, "accepted": 0}
+    ids, height, delta = map(np.asarray, zip(*requests, strict=True))
+    trial = p[ids].copy()
+    distance = arc(trial)
+    j = np.abs(trial[:, :, 1] - height[:, None]).argmin(1)
+    reach = 0.34 * width
+    u = (distance - distance[np.arange(len(j)), j, None]) / reach
+    fade = np.maximum(1 - u * u, 0) ** 3
+    fade *= ease((distance - distance[:, 1:2]) / (0.15 * width))
+    trial[:, :, 2] += fade * delta[:, None]
+    good = ~host.bad(trial, g["radii"][ids], g["host"][ids], seated=False)
+    p[ids[good]] = trial[good]
+    return {"proposed": len(ids), "accepted": int(good.sum())}

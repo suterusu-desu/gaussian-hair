@@ -14,7 +14,7 @@ from .strand_binding import unit
 from .strand_clearance import Probe, check
 
 
-def seats(scalp, roots, rng, limit=3.5, occupied=None):
+def seats(scalp, roots, rng, limit=3.5, occupied=None, priority=None):
     """Assign a separate area-budgeted slot, avoiding projection pileups.
 
     Randomized rounding preserves area in expectation on small faces. Each
@@ -37,6 +37,16 @@ def seats(scalp, roots, rng, limit=3.5, occupied=None):
         expected *= 1 + cfg.part_fraction * 12 * close * np.exp(
             -((distance / (3 * scalp.part_width)) ** 2)
         )
+    if getattr(scalp, "measured", False):
+        # Projected roots cluster at the front banks. Allocate extra slots on
+        # eligible neighbours only. Keep the feather and taper through the whorl.
+        center = np.abs(_x - np.interp(z, *scalp.part.T))
+        band = (y < cfg.tuft_y) & (z >= scalp.part[0, 0])
+        proximity = np.exp(-((center / (6 * cfg.scale)) ** 2)) * band
+        expected += 2.6 * area * proximity * hairline
+        if priority is not None and priority.any():
+            near = cKDTree(roots[priority]).query(scalp.centers[faces])[0]
+            expected *= 1 + 0.42 * np.exp(-((near / (7 * cfg.scale)) ** 2))
     slots = np.floor(expected + rng.random(len(faces))).astype(int)
     if occupied is not None:
         used = np.bincount(occupied, minlength=len(scalp.t))
@@ -54,7 +64,9 @@ def seats(scalp, roots, rng, limit=3.5, occupied=None):
         distance, nearest = cKDTree(xyz[ids]).query(
             roots[idx], distance_upper_bound=14.0
         )
-        order = np.argsort(distance)
+        order = np.argsort(
+            distance if priority is None else distance - priority[idx] * 14.0
+        )
         order = order[np.isfinite(distance[order])]
         if not len(order):
             break
@@ -72,7 +84,16 @@ def seats(scalp, roots, rng, limit=3.5, occupied=None):
 def style(scalp, archive, rng, sections=False, occupied=None):
     cfg = scalp.config
     original = archive["points"].reshape(len(archive["host"]), -1, 3)
-    keep, root, host, bary = seats(scalp, original[:, 0], rng, occupied=occupied)
+    curtain = getattr(scalp, "curtain", None)
+    priority = None
+    if curtain is not None:
+        from .supply import curtain_length
+
+        front, size = curtain_length(original, curtain).T
+        priority = front > size * curtain[-1]
+    keep, root, host, bary = seats(
+        scalp, original[:, 0], rng, occupied=occupied, priority=priority
+    )
     if not len(host):
         raise ValueError("No available scalp area for new strands")
     p = original[keep].astype(float)
@@ -105,9 +126,15 @@ def style(scalp, archive, rng, sections=False, occupied=None):
         outward = np.stack([np.sign(center), -0.85 * fringe, 0.18 * fringe], 1)
         outward = unit(outward - normal * (outward * normal).sum(1, keepdims=True))
         mix = np.maximum(0.48 * band, 0.85 * fringe)[:, None]
+        measured = getattr(scalp, "measured", False)
+        if measured:
+            # Traced guides already leave the part the way the hair does.
+            mix = 0.2 * mix
         tangent = unit((1 - mix) * tangent + mix * outward)
         softness = np.maximum(softness, fringe)
-        departure = unit(tangent + normal * rng.uniform(0.11, 0.28, (n, 1)))
+        # 20 to 35 degrees off the skin where the height above it was measured.
+        lift = (0.36, 0.70) if measured else (0.11, 0.28)
+        departure = unit(tangent + normal * rng.uniform(*lift, (n, 1)))
     else:
         departure = unit(tangent + normal * rng.uniform(0.28, 0.7, (n, 1)))
     target = p[:, 8]
@@ -153,6 +180,23 @@ def style(scalp, archive, rng, sections=False, occupied=None):
     # gradually while keeping the terminal taper of the original strand.
     fine = archive["wisp"][keep]
     radius = rng.lognormal(np.log(0.041), 0.215, n).clip(0.024, 0.056)
+    if getattr(scalp, "measured", False):
+        # Thin the perimeter without cutting another transparent trench at the part.
+        softness = np.maximum(hairline, 0.15 * softness)
+        # Isolated edge fibers lift from their existing lock. The ordinary
+        # release and seated-edge gates test the resulting full path.
+        ids = np.flatnonzero(rng.random(n) < 0.025 * hairline + 0.0015)
+        if len(ids):
+            extent = np.linalg.norm(np.diff(p[ids], axis=1), axis=2).sum(1)
+            travel = np.minimum(t * (extent[:, None, None] / (78 * cfg.scale)), 1)
+            bump = 16 * travel**2 * (1 - travel) ** 2
+            p[ids] += (
+                bump
+                * normal[ids, None]
+                * rng.uniform(1.5, 5.5, (len(ids), 1, 1))
+                * cfg.scale
+            )
+            fine[ids] = True
     radius *= 1 - cfg.edge_thinning * softness
     radius[fine] *= 0.73
     radii = radius[:, None] * (1 - 0.9 * t[0, :, 0] ** 4)[None, :]
@@ -188,6 +232,12 @@ def style(scalp, archive, rng, sections=False, occupied=None):
         "unseated": int((~keep).sum()),
         "shift_mm": np.percentile(shift, [50, 95, 100]).tolist(),
     }
+    if priority is not None:
+        stats["curtain"] = {
+            "target": float(curtain[-1]),
+            "requested": int(priority.sum()),
+            "seated": int(priority[keep].sum()),
+        }
     pigment = {}
     if cfg.root_color is not None:
         pigment["root_colors"] = np.clip(value[:, None] * cfg.root_color, 0, 1).astype(

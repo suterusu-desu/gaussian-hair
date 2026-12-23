@@ -3,8 +3,9 @@
 import json
 import sys
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 
 def plate(path, title, columns, rows, side=448):
@@ -40,11 +41,11 @@ def compare(folder):
             np.asarray(get(kind, i), float) / 255 for kind in ("mask", "result-mask")
         ]
         ma, mb = [np.asarray(im, float) / 255 for im in (a, b)]
-        scores[i] = dict(
-            soft_iou=np.minimum(mask, pred).sum() / np.maximum(mask, pred).sum(),
-            mask_l1=np.abs(mask - pred).sum() / mask.sum(),
-            rgb_l1=(np.abs(ma - mb).mean(2) * mask).sum() / mask.sum(),
-        )
+        scores[i] = {
+            "soft_iou": np.minimum(mask, pred).sum() / np.maximum(mask, pred).sum(),
+            "mask_l1": np.abs(mask - pred).sum() / mask.sum(),
+            "rgb_l1": (np.abs(ma - mb).mean(2) * mask).sum() / mask.sum(),
+        }
     plate(
         folder / "comparison.png",
         "Copper bob    /    Unseen cameras    /    Cycles",

@@ -114,7 +114,7 @@ def select_families(capture, scalp, views, points, radii, ids, proposal, groups)
     for i in views:
         W, K = capture.W[i], capture.K[i]
         subject, hair, _ = capture.observation(i)
-        depth = scalp.zbuffer(W, K, hair.shape)
+        depth = scalp.zbuffer(W, K, hair.shape, hair)
         front = W[2, 2] > 0.20
         state = coverage(points, radii, W, K, depth, front, cut).ravel()
         states[i] = (state, hair.ravel(), (1 - subject).ravel())
