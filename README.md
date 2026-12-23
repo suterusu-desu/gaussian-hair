@@ -81,6 +81,10 @@ Set `root_color` and `color` as linear RGB triples. The root shade transitions t
 
 For a neck cutout, the optional top-level `bust_cut_mm` is [height, rear depth]. In front-facing views (W[2,2] > 0.2), samples at or below this height and at or behind this depth are unobserved. Side and rear cameras still constrain them. This does not add collision geometry.
 
+For a mesh with a neck and shoulders, set `profile.shoulder_y_mm` to the height at which the hanging locks can meet the bust and `shoulder_margin_mm` to a positive buffer. The guide pass measures both surfaces along the depth axis and routes each lock to the side requiring less motion. Smooth falloff spreads the correction along the lock. This is a static placement aid. The full mesh remains in the final swept-radius test.
+
+To limit proud arcs close to the part, supply `profile.part_envelope_mm` as increasing [z, upper y] pairs and `part_band_mm` as a positive lateral falloff distance. Use these options alongside the side-band profile fields above. With an explicit scalp domain, `scalp_fade` can soften the transition into skin independently of sparse volume density. Pass the result through `scalp_mask` with only eligible scalp triangles.
+
 After finish, an optional JSON recipe drives a separate refinement pass. Install the fit extra for CPU optical screening with Numba.
 
 ```sh
@@ -94,6 +98,7 @@ python -m curvilinear_groom motion capture.json --refined
 - Optional `stereo` entries are [training view, zero-based stroke in that view, list of partner training views, fiber budget, width in mm]. Bidirectional tracking, triangulation and reprojection checks can reject a trace.
 - Optional `arcs` entries are [zero-based fitted guide, start fraction, end fraction, fiber budget, width in mm]. An end of 1 replaces the tail. Earlier ends blend back into the original lock. Include at least three distinct guide samples.
 - Optional `underlayer` takes `guides` (fitted indices), `count` and `width_mm` for filling sparse regions using measured paths.
+- Optional `dress_part` applies after optical selection. Set `depth_range_mm` (increasing depth pair), `width_mm` (lateral reach), `lift_mm` (target height over the scalp), `feather_mm` (transition length) and `opening_mm` (half-width of the frontal fan). The solver eases high opposing crossings down and tapers fibers at the frontal boundary. It retains the original curve if no trial passes. Review the final result separately from the earlier optical scores.
 
 The solver pairs opposite crossings along the part, exchanges tails with cubic bridges and fairs local hairline departures. Both strands in a pair must pass the turn and skin checks. Stereo, arc and underlayer proposals retain the seated edge. Optical screening tests whole candidate families after geometry rejection. It uses skin depth and transmission exp(−coverage), requiring increased hair support and no increase in background coverage summed across views. Inspect per-view changes in `refined/screen.json` and the full neutral check in `refined/check.json`. The unrefined archive remains available. Always start in a fresh directory if input assets change.
 
@@ -111,6 +116,8 @@ print(GroomConfig.classic())
 The check stage tests the saved float32 strands. The root is intentionally seated on the skin. A connected contact prefix is allowed there. The first edge is checked for a return after separation, the full shaft is checked from 0.5 mm onward, and all edges after the first are checked without that exception. Centerline and inward-departure tests are separate. This does not test hair against hair or simulate dynamics. Motion exercises a reversible rigid turn via local triangle frames.
 
 Export writes export/lines.json with schema curvilinear.lss/1, a GLB with hidden Guides and visible line primitives, and two raw streams per role. Vertices are little-endian float32 XYZ plus radius in metres, Y up. Indices are little-endian uint32 segment start indices with end equal to start plus one. UV, attachment and guide attributes remain in the GLB. With --blender the worker independently reopens curves.blend and both Alembic caches. Use a fresh export directory. The lower-level hair_lod module handles bounded station reduction and an optional fingerprint-checked external validator. No external runtime is required to write the basic buffers.
+
+The first edge is swept at full radius from the follicle itself against every face outside the declared growth domain. This closes the sub-millimetre seating exception at mask boundaries. Finish counts rejected roots and check repeats the test on the saved geometry.
 
 ## References
 

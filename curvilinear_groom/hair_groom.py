@@ -1,4 +1,4 @@
-"""Turn fitted bundles into tapered connected strands seated on the GNM surface.
+"""Turn fitted bundles into tapered connected strands seated on a triangle mesh.
 
 All authoring coordinates are millimetres. The independent clearance probe,
 including its follicle exception and barycentric transport, runs in metres.
@@ -338,7 +338,7 @@ def follow_flow(volume, paths, strength):
     return paths + strength * drift
 
 
-def bundles(scalp, fit, probe, rng, count, sections=False):
+def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
     """Outer photographic guides and shorter inferred fibers under them."""
     part_count = round(count * scalp.config.part_fraction)
     count -= part_count
@@ -427,6 +427,10 @@ def bundles(scalp, fit, probe, rng, count, sections=False):
         for start in range(0, len(p), 1024):
             sl = slice(start, start + 1024)
             p[sl] = follow_flow(scalp.volume, p[sl], cfg.flow_strength)
+    if profile:
+        from .drape import conform
+
+        conform(scalp, p, profile)
     p = clearance_margin(probe, scalp, p, scalp.normal[host], root)
     return p, host, bary, owners
 

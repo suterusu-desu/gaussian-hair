@@ -141,6 +141,33 @@ def export_alembic(path):
     }
 
 
+def scalp_fade(vertices, density, bounds, feather_mm, part_radius_mm):
+    """A continuous base under sparse roots, faded at the measured boundary.
+
+    Apply scalp_mask afterwards with the explicit eligible face set. Unsupported
+    spots inside a marked scalp retain shade even under a sparse density field.
+    """
+    if (
+        not np.isfinite([feather_mm, part_radius_mm]).all()
+        or min(feather_mm, part_radius_mm) <= 0
+    ):
+        raise ValueError("Expected positive feather and part radius")
+    x, y, z = vertices.T
+    edge = np.interp(z, *np.asarray(bounds["height_by_z"]).T) - y
+    part = np.asarray(bounds["part_x_by_z"])
+    distance = np.hypot(
+        x - np.interp(z, *part.T), z - np.clip(z, part[0, 0], part[-1, 0])
+    )
+    fade = np.clip(edge / feather_mm, 0, 1)
+    seam = np.exp(-((distance / part_radius_mm) ** 2))
+    return (
+        (0.51 + 0.044 * np.clip(density, 0, 1))
+        * fade**2
+        * (3 - 2 * fade)
+        * (1 - 0.77 * seam)
+    )
+
+
 def scalp_mask(triangles, eligible, density):
     """Per-corner shading. Preserve excluded faces even at a shared vertex."""
     result = np.zeros(triangles.shape, "f4")

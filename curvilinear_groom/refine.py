@@ -162,5 +162,10 @@ def refine(job, path):
         contoured=int((data["contour"] >= 0).sum()),
     )
     (folder / "screen.json").write_text(json.dumps(report, indent=2))
+    if "dress_part" in recipe:
+        from .hair_sculpt import dress_part
+
+        stats = dress_part(s, job._probe(), data, recipe["dress_part"])
+        (folder / "dressing.json").write_text(json.dumps(stats, indent=2))
     save_curves(folder / "groom.npz", data)
     job.check(folder)

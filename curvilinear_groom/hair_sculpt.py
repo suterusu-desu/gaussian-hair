@@ -240,6 +240,96 @@ def extend_underlayer(s, points, available, fit, settings, rng):
             family += 1
 
 
+def dress_part(scalp, probe, data, settings):
+    """Compress proud crossings over a measured part and soften its front.
+
+    The vertical reference is a ray hit on the registered scalp. Restrict
+    changes to the marked section and keep both seated stations fixed.
+    """
+    from .raycast import cast
+
+    lo, hi = settings["depth_range_mm"]
+    band = settings["width_mm"]
+    limit = settings["lift_mm"]
+    feather = settings["feather_mm"]
+    opening = settings["opening_mm"]
+    if not np.isfinite([lo, hi, band, limit, feather, opening]).all() or (
+        hi <= lo or min(band, limit, feather, opening) <= 0
+    ):
+        raise ValueError("Invalid part dressing dimensions")
+    p = data["points"]
+    stats = {"attempted": 0, "changed": 0, "feathered": 0}
+    ids, candidates = [], []
+    for start in range(0, len(p), 4096):
+        block = p[start : start + 4096]
+        x, y, z = block.transpose(2, 0, 1)
+        dx = x - np.interp(z, *scalp.part.T)
+        band_weight = ease((band - abs(dx)) / (band * 0.55))
+        depth = ease((z - lo) / feather) * ease((hi - z) / feather)
+        crown = band_weight * depth * (y < scalp.config.tuft_y)
+        # A crossed arch is a lock travelling across the part above its
+        # neighbours. Retain the underlying volume and same-side sweeps.
+        cross = (
+            (dx * np.sign(dx[:, :1]) < -scalp.part_width)
+            & (depth > 0)
+            & (y < scalp.config.tuft_y)
+        )
+        center = (abs(dx) < 0.27 * band) & (depth > 0) & (y < scalp.config.tuft_y)
+        crown *= (cross.any(1) & center.any(1))[:, None]
+        active = crown > 0
+        delta = np.zeros_like(y)
+        if active.any():
+            samples = block[active]
+            origin = scalp.v[:, 1].min() - 1
+            samples[:, 1] = origin
+            rays = np.zeros_like(samples)
+            rays[:, 1] = 1
+            hit, _, distance = cast(scalp.scene, samples, rays)
+            gap = origin + distance - y[active]
+            delta[active] = np.where(hit >= 0, np.maximum(gap - limit, 0), 0)
+            crown *= (np.where(center, delta, 0).max(1) > 0.5 * limit)[:, None]
+        fade = ease((np.arange(p.shape[1]) - 1) / 6)
+        correction = gaussian_filter1d(delta * crown, 1.6, axis=1) * fade
+        # Thin only the inner fan at the front edge, leaving distal waves intact.
+        edge = np.interp(z, *scalp.boundary.T) - y
+        fan = ease((opening - abs(dx)) / (0.8 * opening)) * ease(
+            (feather - edge) / feather
+        )
+        fan *= ease((scalp.config.front_z - z) / feather) * (
+            y < scalp.config.frontage_y
+        )
+        weight = fan.max(1)
+        stats["feathered"] += int((weight > 0.01).sum())
+        arc = np.linalg.norm(np.diff(block, axis=1), axis=2).cumsum(1)
+        falloff = np.column_stack(
+            [np.ones(len(block)), ease(1 - arc / (feather * 2.5))]
+        )
+        data["radii"][start : start + len(block)] *= (
+            1 - 0.84 * weight[:, None] * falloff
+        )
+        q = block.copy()
+        q[:, :, 1] += correction
+        q[:, :, 1] -= 0.35 * feather * gaussian_filter1d(fan, 1.5, axis=1) * fade
+        sel = np.flatnonzero(np.max(abs(q[:, :, 1] - y), axis=1) > 0.05)
+        ids.append(start + sel)
+        candidates.append(q[sel])
+    indices = np.concatenate(ids)
+    trial = np.concatenate(candidates)
+    valid = qualified(scalp, probe, data, indices, trial)
+    for strength in (0.72, 0.42):
+        remaining = np.flatnonzero(~valid)
+        if not len(remaining):
+            break
+        choose = indices[remaining]
+        partial = p[choose] + strength * (trial[remaining] - p[choose])
+        ok = qualified(scalp, probe, data, choose, partial)
+        trial[remaining[ok]] = partial[ok]
+        valid[remaining[ok]] = True
+    p[indices[valid]] = trial[valid]
+    stats.update(attempted=len(indices), changed=int(valid.sum()))
+    return stats
+
+
 def spline(points):
     d = np.r_[0, np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()]
     keep = np.r_[True, np.diff(d) > 1e-6]

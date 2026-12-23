@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import load_mesh
+from .config import domain, load_mesh
 from .glb import _streams, read_glb
 from .hair_curls import breakup
 from .hair_export import bound_curves, controls
@@ -21,6 +21,21 @@ from .hair_motion import witness
 from .hair_volume import Capture, Volume, validate_views
 from .hair_wisps import split_ends
 from .strand_clearance import Probe
+
+
+def excluded_seats(mesh, probe, points, radii):
+    """The seating exception applies only on the growth surface, in mm."""
+    _, allowed = domain(mesh)
+    if allowed.all():
+        return np.zeros(len(points), bool)
+    hits = probe.query(
+        mesh["vertices"] * 0.001,
+        mesh["triangles"][~allowed],
+        points[:, :2] * 0.001,
+        radii[:, :2] * 0.001,
+        seated=False,
+    )
+    return hits.any(axis=1)
 
 
 def save(path, record):
@@ -182,7 +197,9 @@ class Pipeline:
         fit = load(self.root / f"fit-{m.get('steps', 100)}.npz")
         sections = m.get("sections", True)
         views = m.get("prune", self.train)
-        q, h, b, owner = bundles(s, fit, probe, rng, m.get("bundles", 1800), sections)
+        q, h, b, owner = bundles(
+            s, fit, probe, rng, m.get("bundles", 1800), sections, m.get("profile")
+        )
         valid, guides = export(
             self.root / "bundles.npz",
             s,
@@ -257,7 +274,11 @@ class Pipeline:
             candidate["radii"][:, :2] * 0.001,
         )
         stats["seat_returns_rejected"] = int(returns.sum())
-        candidate = {k: a[~returns] for k, a in candidate.items()}
+        outside = excluded_seats(
+            self.mesh, probe, candidate["points"], candidate["radii"]
+        )
+        stats["excluded_seats_rejected"] = int(outside.sum())
+        candidate = {k: a[~(returns | outside)] for k, a in candidate.items()}
         release(s, probe, candidate, {"neutral": s.v * 0.001}, self.root, stats)
         self.check()
 
@@ -277,13 +298,18 @@ class Pipeline:
         result = verify(path, s, probe, {"neutral": v})
         r = d["radii"].reshape(p.shape[:2]) * 0.001
         _, returns = probe.seat_contacts(v, s.t, p[:, :2] * 0.001, r[:, :2])
+        if excluded_seats(self.mesh, probe, p, d["radii"].reshape(p.shape[:2])).any():
+            raise ValueError("Seated edge touches an excluded triangle")
         if (
             returns.any()
             or probe.query(v, s.t, p[:, 1:] * 0.001, r[:, 1:], seated=False).any()
         ):
             raise ValueError("Unexpected proximal or shaft contact")
         result.update(
-            strands=len(p), segments=len(p) * (p.shape[1] - 1), seat_returns=0
+            strands=len(p),
+            segments=len(p) * (p.shape[1] - 1),
+            seat_returns=0,
+            excluded_seats=0,
         )
         print(result)
         save(folder / "check.json", result)
