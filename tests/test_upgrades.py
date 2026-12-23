@@ -15,8 +15,6 @@ from curvilinear_groom.hair_blender import boundary_fade
 from curvilinear_groom.hair_optimize import optimize, spline_basis
 from curvilinear_groom.hair_volume import Volume
 from curvilinear_groom.mcp_server import dispatch, manifest, schema
-from curvilinear_groom.mesh_guides import ridges, shell_volume
-from curvilinear_groom.pipeline import Pipeline
 from curvilinear_groom.raycast import EmbreeScene, TriangleMesh
 from curvilinear_groom.strand_clearance import Probe
 
@@ -149,49 +147,18 @@ def test_mask_fade_matches_binary_edge():
         boundary_fade(v, t, [0], 0)
 
 
-@pytest.mark.parametrize("ext", ["glb", "obj"])
-def test_direct_shell(tmp_path, ext):
-    host = trimesh.creation.icosphere(radius=60, subdivisions=3)
+def camera_job(folder):
+    np.save(folder / "frames.npy", np.zeros((2, 32, 32, 3), "u1"))
     np.savez(
-        tmp_path / "host.npz",
-        vertices=host.vertices,
-        triangles=host.faces,
-        scalp=host.vertices[:, 1] < 0,
-        exclude=host.vertices[:, 1] >= 0,
+        folder / "camera.npz", W=np.stack([np.eye(4)] * 2), K=np.stack([np.eye(3)] * 2)
     )
-    u = np.linspace(0, 2 * np.pi, 128, endpoint=False)
-    heights = np.linspace(-71, 110, 110)
-    radius = np.minimum(
-        1, np.sqrt(np.maximum(0, 1 - (np.minimum(heights, 0) / 73) ** 2))
-    )[:, None] * (74 + 3 * np.cos(10 * u))
-    xyz = np.stack(
-        [
-            radius * np.cos(u),
-            np.broadcast_to(heights[:, None], radius.shape),
-            radius * np.sin(u),
-        ],
-        2,
-    ).reshape(-1, 3)
-    t = np.arange(len(xyz) - 128)
-    shell = trimesh.Trimesh(xyz, np.column_stack([t, t + 1, t + 128]), process=False)
-    name = "hair." + ext
-    shell.export(tmp_path / name)
-    path = tmp_path / "capture.json"
-    doc = {"mesh": "host.npz", "mesh_guides": {"shell": name, "count": 12}}
-    path.write_text(json.dumps(doc))
-    job = Pipeline(path)
-    job.mesh_guides()
-    a = np.load(tmp_path / "initial.npz")
-    assert len(a["host"]) >= 2 and (a["view"] == -1).all()
-    _, s = job.surface()
-    np.testing.assert_allclose(a["curves"][:, 0], s.centers[a["host"]], atol=1e-5)
-    path.write_text(json.dumps(dict(doc, train=[0])))
-    with pytest.raises(ValueError):
-        Pipeline(path)
-    with pytest.raises(ValueError):
-        list(ridges(xyz * 0, np.zeros(3), 3, 1))
-    with pytest.raises(ValueError):
-        shell_volume(xyz, 0)
+    return {
+        "mesh": "base.npz",
+        "training_frames": "frames.npy",
+        "scene_npz": "camera.npz",
+        "train": [0],
+        "hold": [1],
+    }
 
 
 def test_front_wave_is_seated_and_clears_block(tmp_path):
@@ -240,13 +207,14 @@ def test_mcp_local_schema_and_path_fences(tmp_path):
         scalp_faces=[1],
         exclude_faces=[0],
     )
-    m = {"mesh": "base.npz", "mesh_guides": {"shell": "base.npz"}}
+    m = camera_job(folder)
     path.write_text(json.dumps(m))
     assert dispatch(tmp_path, "inspect_capture", {"job": "demo"})["eligible_faces"] == 1
     assert not schema("run_stage")["additionalProperties"]
+    assert "run" in schema("run_stage")["properties"]["stage"]["enum"]
     for args in [
         {"job": "demo", "stage": "__dict__"},
-        {"job": "demo", "stage": "fit"},
+        {"job": "demo", "stage": "other"},
         {"job": "demo", "stage": "finish", "output": "extra"},
     ]:
         with pytest.raises(ValueError):
@@ -259,9 +227,9 @@ def test_mcp_local_schema_and_path_fences(tmp_path):
         with pytest.raises(ValueError):
             manifest(tmp_path, "demo")
     path.write_text(json.dumps(m))
-    shell = folder / "foreign.obj"
-    shell.write_text("mtllib outside.mtl\n")
-    path.write_text(json.dumps(dict(m, mesh_guides={"shell": shell.name})))
+    external = folder / "foreign.obj"
+    external.write_text("mtllib outside.mtl\n")
+    path.write_text(json.dumps(dict(m, mesh=external.name)))
     with pytest.raises(ValueError):
         manifest(tmp_path, "demo")
     path.write_text(json.dumps(m))
@@ -286,7 +254,7 @@ def test_optional_stdio_client(tmp_path):
         scalp_faces=[1],
         exclude_faces=[0],
     )
-    doc = {"mesh": "base.npz", "mesh_guides": {"shell": "base.npz"}}
+    doc = camera_job(folder)
     (folder / "capture.json").write_text(json.dumps(doc))
 
     async def exercise():

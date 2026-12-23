@@ -168,12 +168,16 @@ def scalp_fade(vertices, density, bounds, feather_mm, part_radius_mm):
         x - np.interp(z, *part.T), z - np.clip(z, part[0, 0], part[-1, 0])
     )
     fade = np.clip(edge / feather_mm, 0, 1)
-    seam = np.exp(-((distance / part_radius_mm) ** 2))
+    # Close the tint over a finite radius past the last control, so
+    # there is no isolated bright disk or discontinuous endpoint.
+    reach = max(0.56 * np.ptp(part[:, 0]), part_radius_mm)
+    closure = np.clip((part[-1, 0] + 0.12 * reach - z) / reach, 0, 1)
+    seam = np.exp(-((distance / part_radius_mm) ** 2)) * closure**2 * (3 - 2 * closure)
     return (
-        (0.51 + 0.044 * np.clip(density, 0, 1))
+        (0.83 + 0.044 * np.clip(density, 0, 1))
         * fade**2
         * (3 - 2 * fade)
-        * (1 - 0.77 * seam)
+        * (1 - 0.48 * seam)
     )
 
 
@@ -268,6 +272,15 @@ def reviewed_material(gradient=False, tips=False):
         fade = tree.nodes.new("ShaderNodeAttribute")
         fade.attribute_name = "hair_fade"
         info = tree.nodes.new("ShaderNodeHairInfo")
+        if tips:
+            # Spread specular energy at the root without changing pigmentation.
+            gloss = tree.nodes.new("ShaderNodeMapRange")
+            gloss.interpolation_type = "SMOOTHSTEP"
+            gloss.inputs["From Max"].default_value = 0.45
+            gloss.inputs["To Min"].default_value = 0.34
+            gloss.inputs["To Max"].default_value = 0.23
+            tree.links.new(info.outputs["Intercept"], gloss.inputs["Value"])
+            tree.links.new(gloss.outputs[0], shader.inputs["Roughness"])
         ramp = tree.nodes.new("ShaderNodeMapRange")
         ramp.interpolation_type = "SMOOTHSTEP"
         tree.links.new(info.outputs["Intercept"], ramp.inputs["Value"])

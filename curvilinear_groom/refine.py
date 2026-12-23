@@ -12,6 +12,8 @@ from .hair_wisps import stereo_pairs, trace_locks
 
 def settings(job, path):
     recipe = json.loads(Path(path).read_text("utf8"))
+    if "views" not in recipe:
+        recipe["views"] = job.views(12)
     views = recipe["views"]
     if not views or len(set(views)) != len(views) or not set(views) <= set(job.train):
         raise ValueError("Screening views must be unique training rows")
@@ -41,14 +43,19 @@ def save_curves(file, data):
     np.savez(file, **out)
 
 
-def propose(job, recipe, folder):
+def propose(job, recipe, folder, source=None):
     """Keep part exchange atomic. Score subsequent arc edits in whole lock groups."""
     _, scalp = job.surface()
     probe = job._probe()
-    base = load_curves(job.root / "groom.npz")
+    base = load_curves(source or job.root / "groom.npz")
     rng = np.random.default_rng(1206)
-    pairs, report = part(scalp, probe, base)
-    stats = {"part": report, "frontal": frontal(scalp, probe, base, rng)}
+    if "route" in base:
+        # A follow-up artist edit must not re-sculpt every unmarked follicle.
+        pairs = np.empty((0, 2), int)
+        stats = {"local_edit": True}
+    else:
+        pairs, report = part(scalp, probe, base)
+        stats = {"part": report, "frontal": frontal(scalp, probe, base, rng)}
     print(stats, flush=True)
     save_curves(folder / "sculpt.npz", base)
     marks, records = stereo_pairs(
@@ -103,19 +110,31 @@ def propose(job, recipe, folder):
     print("Safe candidates", len(ids), flush=True)
 
 
-def refine(job, path):
+def refine(job, path=None, *, inline=False):
+    from .production import recipe as derive
+    from .production import round_ends, waves
     from .visibility import select_families
 
-    recipe = settings(job, path)
-    folder = job.root / "refined"
+    automatic = path is None
+    source = (job.root / "growth" if automatic else job.root) / "groom.npz"
+    folder = job.root / ("production" if automatic else "refined")
     folder.mkdir(exist_ok=True)
-    if (folder / "export").exists():
+    output = job.root if automatic or inline else folder
+    if (output / "export").exists():
         raise FileExistsError(
             "Preserve the exported groom and refine in a fresh directory"
         )
+    _, s = job.surface()
+    fit = np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz")["curves"]
+    if automatic:
+        with np.load(source) as data:
+            plan = derive(s, fit, job.views(12), len(data["host"]))
+        path = folder / "plan.json"
+        path.write_text(json.dumps(plan, indent=2))
+    recipe = settings(job, path)
     stamp = hashlib.sha256()
     for f in (
-        job.root / "groom.npz",
+        source,
         job.root / f"fit-{job.meta.get('steps', 100)}.npz",
         Path(path),
     ):
@@ -128,9 +147,8 @@ def refine(job, path):
         stamp.update(Path(__file__).with_name(name).read_bytes())
     cache = folder / "provenance.txt"
     if not cache.exists() or cache.read_text() != stamp.hexdigest():
-        propose(job, recipe, folder)
+        propose(job, recipe, folder, source)
         cache.write_text(stamp.hexdigest())
-    _, s = job.surface()
     data = load_curves(folder / "sculpt.npz")
     routes = np.load(folder / "routes.npz")
     ids, groups = routes["ids"], routes["groups"]
@@ -152,7 +170,7 @@ def refine(job, path):
     stereo = groups[accepted] < len(summary["stereo"])
     infill = groups[accepted] >= len(summary["stereo"]) + len(recipe.get("arcs", []))
     data["contour"][selected[~infill]] = offset + groups[accepted][~infill]
-    data["route"] = np.full(len(src), -1, "i4")
+    data.setdefault("route", np.full(len(src), -1, "i4"))
     data["route"][selected] = groups[accepted]
     report.update(
         accepted=len(selected),
@@ -175,5 +193,34 @@ def refine(job, path):
                 s, job._probe(), data, fitted["curves"], **recipe["forward_wave"]
             )
         (folder / "drape.json").write_text(json.dumps(report, indent=2))
-    save_curves(folder / "groom.npz", data)
-    job.check(folder)
+    if automatic:
+        from .drape import forward_wave
+        from .hair_groom import strand_shape
+
+        reports = []
+        probe = job._probe()
+        for controls in waves(s, fit):
+            metrics = forward_wave(s, probe, data, fit, **controls)
+            reports.append({"settings": controls, **metrics})
+        p = data["points"]
+        candidate = p.copy()
+        from .production import spread_curtain
+
+        changed = round_ends(s, candidate, fit)
+        curtain = spread_curtain(s, candidate) if changed else 0
+        _, bad = strand_shape(candidate)
+        p[~bad] = candidate[~bad]
+        (folder / "drape.json").write_text(
+            json.dumps(
+                {
+                    "waves": reports,
+                    "hem": changed,
+                    "spread": curtain,
+                    "reverted": int(bad.sum()),
+                },
+                indent=2,
+            )
+        )
+    save_curves(output / "groom.npz", data)
+    del data, src, s
+    job.check(output)

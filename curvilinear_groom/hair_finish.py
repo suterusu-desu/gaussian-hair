@@ -96,7 +96,20 @@ def style(scalp, archive, rng, sections=False, occupied=None):
     normal = scalp.normal[host]
     axis = unit(p[:, 7] - root)
     tangent = unit(axis - normal * (axis * normal).sum(1, keepdims=True))
-    departure = unit(tangent + normal * rng.uniform(0.28, 0.7, (n, 1)))
+    if not cfg.legacy:
+        center = x - np.interp(z, *scalp.part.T)
+        band = np.exp(-((center / (28 * cfg.scale)) ** 2)) * (y < cfg.tuft_y)
+        fringe = band * np.clip(
+            (cfg.front_z + 20 * cfg.scale - z) / (28 * cfg.scale), 0, 1
+        )
+        outward = np.stack([np.sign(center), -0.85 * fringe, 0.18 * fringe], 1)
+        outward = unit(outward - normal * (outward * normal).sum(1, keepdims=True))
+        mix = np.maximum(0.48 * band, 0.85 * fringe)[:, None]
+        tangent = unit((1 - mix) * tangent + mix * outward)
+        softness = np.maximum(softness, fringe)
+        departure = unit(tangent + normal * rng.uniform(0.11, 0.28, (n, 1)))
+    else:
+        departure = unit(tangent + normal * rng.uniform(0.28, 0.7, (n, 1)))
     target = p[:, 8]
     chord = np.linalg.norm(target - root, axis=1, keepdims=True).clip(6, 34)
     end = unit(p[:, 10] - p[:, 7])
@@ -143,6 +156,18 @@ def style(scalp, archive, rng, sections=False, occupied=None):
     radius *= 1 - cfg.edge_thinning * softness
     radius[fine] *= 0.73
     radii = radius[:, None] * (1 - 0.9 * t[0, :, 0] ** 4)[None, :]
+    if not cfg.legacy:
+        # Keep bulk through the last bend. Taper by remaining distance
+        # instead of thinning half the length of a long hanging lock.
+        for start in range(0, n, 2048):
+            sl = slice(start, start + 2048)
+            lengths = np.linalg.norm(np.diff(p[sl], axis=1), axis=2)
+            arc = np.column_stack([np.zeros(len(lengths)), lengths.cumsum(1)])
+            span = np.minimum(23 * cfg.scale, 0.32 * arc[:, -1:]).clip(min=1e-6)
+            fade = np.clip((arc[:, -1:] - arc) / span, 0, 1)
+            taper = 0.13 + 0.87 * fade * (2 - fade)
+            taper *= 1 - 0.55 * fringe[sl, None] * np.exp(-arc / (22 * cfg.scale))
+            radii[sl] = radius[sl, None] * taper
     # Correlated color within clumps, with individually warmer and cooler
     # pigment variations. No camera-specific highlights or shadows.
     owner = archive["parent"][keep]

@@ -12,10 +12,10 @@ from pathlib import Path
 from .pipeline import Pipeline
 
 STAGES = (
+    "run",
     "gaussians",
     "volume",
     "fit",
-    "mesh_guides",
     "optimize",
     "groom",
     "finish",
@@ -24,7 +24,7 @@ STAGES = (
 TOOLS = {
     "inspect_capture": "Validate a job and summarize its host and calibrated split.",
     "auto_seed": "Generate guides from an existing optical volume.",
-    "run_stage": "Run one CPU pipeline stage in the job directory.",
+    "run_stage": "Run the whole CPU pipeline (run) or one stage in the job directory.",
     "check_clearance": "Recheck all physical radii and excluded seats.",
     "export_groom": "Check clearance and export bound geometry and line streams.",
     "render_plates": "Write depth-tested optical coverage beside held-out frames.",
@@ -91,8 +91,6 @@ def manifest(root, job):
         for k in ("mesh", "masks", "splats", "training_frames", "scene_npz", "mattes")
         if k in m
     }
-    if "mesh_guides" in m:
-        assets["shell"] = m["mesh_guides"]["shell"]
     for key, value in assets.items():
         if (
             not isinstance(value, str)
@@ -101,9 +99,7 @@ def manifest(root, job):
         ):
             raise ValueError("Expected local asset filename")
         asset = folder / value
-        exts = (
-            (".glb", ".obj", ".npz") if key in ("mesh", "shell") else (".npy", ".npz")
-        )
+        exts = (".glb", ".obj", ".npz") if key == "mesh" else (".npy", ".npz")
         if (
             asset.suffix.lower() not in exts
             or not asset.is_file()
@@ -179,11 +175,6 @@ def dispatch(root, name, args):
     if name == "run_stage" and stage not in STAGES:
         raise ValueError("Invalid stage")
     job = Pipeline(manifest(root, args["job"]))
-    if name == "run_stage" and (
-        (job.capture is None and stage in ("gaussians", "volume", "fit", "optimize"))
-        or (job.capture is not None and stage == "mesh_guides")
-    ):
-        raise ValueError("Stage incompatible with input mode")
     if name == "inspect_capture":
         from .config import domain
 

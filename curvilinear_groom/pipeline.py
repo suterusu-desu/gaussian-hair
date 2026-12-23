@@ -80,26 +80,9 @@ class Pipeline:
         self.device = device
         self.root = root = manifest.resolve().parent
         self.meta = m = json.loads(manifest.read_text("utf8"))
-        if "mesh_guides" in m:
-            if any(
-                k in m
-                for k in (
-                    "auto_seed",
-                    "strokes",
-                    "contours",
-                    "training_frames",
-                    "splats",
-                    "train",
-                    "hold",
-                )
-            ):
-                raise ValueError("Use separate mesh and camera jobs")
-            self.capture = None
-            self.train, self.hold = [], []
-        else:
-            self.capture = Capture(manifest)
-            self.train, self.hold = m["train"], m["hold"]
-            validate_views(len(self.capture.frames), self.train, self.hold, m)
+        self.capture = Capture(manifest)
+        self.train, self.hold = m["train"], m["hold"]
+        validate_views(len(self.capture.frames), self.train, self.hold, m)
         for ids in [
             m.get("prune", []),
             m.get("volume", []),
@@ -121,6 +104,16 @@ class Pipeline:
             self._cache = tempfile.TemporaryDirectory(prefix="curves-")
         return Probe(self._cache.name)
 
+    def run(self):
+        """From calibrated inputs to the checked, refined default groom."""
+        if "splats" not in self.meta and not (self.root / "splats.npz").exists():
+            self.gaussians()
+        self.volume()
+        self.fit()
+        self.optimize()
+        self.groom()
+        self.finish()
+
     def gaussians(self):
         from .gaussians import fit_field
 
@@ -131,6 +124,11 @@ class Pipeline:
             self.root / "splats.npz",
             device=self.device,
         )
+
+    def views(self, count):
+        return np.asarray(self.train)[
+            np.linspace(0, len(self.train) - 1, min(count, len(self.train)), dtype=int)
+        ].tolist()
 
     def volume(self):
         m = self.meta
@@ -143,7 +141,7 @@ class Pipeline:
         if not set(a["train"]) <= set(self.train):
             raise ValueError("Foreign training views")
         v = Volume.build(
-            self.capture, a, m.get("volume", self.train), m.get("voxel_mm", 2.0)
+            self.capture, a, m.get("volume", self.views(48)), m.get("voxel_mm", 2.5)
         )
         v.save(self.root / "volume.npz")
         save(
@@ -160,56 +158,49 @@ class Pipeline:
         if json.loads((self.root / "split.json").read_text())["manifest"] != self.tag:
             raise ValueError("Changed manifest, rebuild volume and dependent stages")
         v = Volume(**load(self.root / "volume.npz"))
-        bounds = self.meta.get("bounds")
-        if bounds is None and (
-            "auto_seed" in self.meta or not self.meta.get("strokes")
-        ):
-            from .auto_seed import boundary
+        from .auto_seed import boundary, defaults, local_bounds
 
-            bounds = boundary(self.mesh, v)
-            save(self.root / "bounds.json", bounds)
-        return v, Scalp(self.mesh, v, bounds, self.meta.get("style", {}))
+        inferred = boundary(self.mesh, v)
+        bounds = local_bounds(inferred, self.meta.get("bounds", {}))
+        save(self.root / "bounds.json", bounds)
+        style = defaults(
+            self.mesh,
+            v,
+            self.meta.get("style", {}),
+            self.root / self.meta.get("splats", "splats.npz"),
+        )
+        s = Scalp(self.mesh, v, bounds, style)
+        save(self.root / "style.json", vars(s.config))
+        return v, s
 
     def auto_seed(self):
-        from .auto_seed import seed
+        """Compatibility entry point for the same combined guide stage."""
+        self.fit()
 
-        if self.capture is None:
-            raise ValueError("Camera capture required")
+    def fit(self):
+        from .auto_seed import combine, seed
+
         v, s = self.surface()
         initial = seed(
             s,
             v,
             load(self.root / self.meta.get("splats", "splats.npz")),
-            self.meta.get("auto_seed", {}).get("count", 128),
+            self.meta.get("auto_seed", {}).get("count", 180),
         )
-        self._initial(s, initial)
-
-    def mesh_guides(self):
-        from .mesh_guides import extract
-
-        if self.capture is not None:
-            raise ValueError("Expected a mesh-only job")
-        extract(self)
-
-    def fit(self):
-        if not self.meta.get("strokes"):
-            return self.auto_seed()
-        v, s = self.surface()
-        p, h, w, g, confidence, view = lift_strokes(
-            self.meta["strokes"], self.capture, v, s
-        )
-        curves = feed(s, p, h, w, self.device)
-        self._initial(
-            s,
-            {
-                "curves": curves,
+        if self.meta.get("strokes"):
+            p, h, w, g, confidence, view = lift_strokes(
+                self.meta["strokes"], self.capture, v, s
+            )
+            manual = {
+                "curves": feed(s, p, h, w, self.device),
                 "host": h,
                 "width": w,
                 "gray": g,
                 "confidence": confidence,
                 "view": view,
-            },
-        )
+            }
+            initial = combine(initial, manual)
+        self._initial(s, initial)
 
     def _initial(self, s, initial):
         np.savez(self.root / "initial.npz", **initial)
@@ -231,13 +222,18 @@ class Pipeline:
             load(self.root / "initial.npz"),
             self.root,
             self.device,
-            m.get("size", 128),
+            m.get("size", 224 if self.device == "cuda" else 128),
             m.get("steps", 100),
             m.get("kernel", "beta"),
             self.train,
             self.hold,
             projection="gsplat",
-            options=m.get("optimization"),
+            options=m.get(
+                "optimization",
+                {"knot_mm": 17, "batch": 4, "fine": max(m.get("size", 224), 448)}
+                if self.device == "cuda"
+                else {"batch": 4},
+            ),
         )
 
     def groom(self):
@@ -248,9 +244,9 @@ class Pipeline:
         poses = {"neutral": s.v * 0.001}
         fit = load(self.root / f"fit-{m.get('steps', 100)}.npz")
         sections = m.get("sections", True)
-        views = m.get("prune", self.train)
+        views = m.get("prune", self.views(12))
         q, h, b, owner = bundles(
-            s, fit, probe, rng, m.get("bundles", 1800), sections, m.get("profile")
+            s, fit, probe, rng, m.get("bundles", 15000), sections, m.get("profile")
         )
         valid, guides = export(
             self.root / "bundles.npz",
@@ -267,7 +263,7 @@ class Pipeline:
             np.zeros(len(q), bool),
             sections,
         )
-        p, h, b, owner = children(s, q[valid], rng, m.get("copies", 8), sections)
+        p, h, b, owner = children(s, q[valid], rng, m.get("copies", 14), sections)
         _, fibers = export(
             self.root / "children.npz",
             s,
@@ -286,11 +282,13 @@ class Pipeline:
         save(self.root / "growth.json", {"guides": guides, "fibers": fibers})
 
     def finish(self):
+        if (self.root / "export").exists():
+            raise FileExistsError("Preserve the exported groom in its current job")
         v, s = self.surface()
         rng = np.random.default_rng(374)
         sections = self.meta.get("sections", True)
         candidate, stats = style(s, load(self.root / "children.npz"), rng, sections)
-        if self.capture is not None and self.meta.get("curls", True):
+        if self.meta.get("curls", bool(self.meta.get("contours"))):
             stats["curls"] = breakup(
                 candidate,
                 load(self.root / "bundles.npz"),
@@ -318,17 +316,22 @@ class Pipeline:
             candidate["wisp"] |= selected
             stats["split_tips"] = int(selected.sum())
         from .finish_fields import pigment, settle
+        from .production import crown
 
-        if "settling" in self.meta:
-            stats["settling"] = settle(candidate["points"], v, **self.meta["settling"])
-        mode = self.meta.get("color_mode", "flat")
-        if mode == "splat" and self.capture is not None:
-            source = load(self.root / self.meta.get("splats", "splats.npz"))
+        stats["settling"] = settle(
+            candidate["points"], v, **self.meta.get("settling", {})
+        )
+        stats["crown"] = crown(s, candidate["points"])
+        source = load(self.root / self.meta.get("splats", "splats.npz"))
+        mode = self.meta.get(
+            "color_mode", "splat" if "rgb" in source and not s.config.legacy else "flat"
+        )
+        if mode == "splat":
             if not set(source["train"]) <= set(self.train):
                 raise ValueError("Foreign pigment views")
             stats["pigment"] = pigment(candidate, v, source)
         elif mode != "flat":
-            raise ValueError("Expected flat color or a camera job with splat RGB")
+            raise ValueError("Unknown color mode")
         probe = self._probe()
         # Test the entire proximal edge for a second hit, including the first half mm.
         _, returns = probe.seat_contacts(
@@ -343,8 +346,16 @@ class Pipeline:
         )
         stats["excluded_seats_rejected"] = int(outside.sum())
         candidate = {k: a[~(returns | outside)] for k, a in candidate.items()}
-        release(s, probe, candidate, {"neutral": s.v * 0.001}, self.root, stats)
-        self.check()
+        from .refine import refine
+
+        stage = self.root / "growth"
+        stage.mkdir(exist_ok=True)
+        release(s, probe, candidate, {"neutral": s.v * 0.001}, stage, stats)
+        del candidate, source, v, s
+        refine(self)
+        if self.meta.get("refine"):
+            save(self.root / "overrides.json", self.meta["refine"])
+            refine(self, self.root / "overrides.json", inline=True)
 
     def check(self, folder=None):
         _, s = self.surface()
@@ -377,6 +388,11 @@ class Pipeline:
         )
         print(result)
         save(folder / "check.json", result)
+        growth = self.root / "growth" / "clearance.json"
+        if folder == self.root and growth.is_file():
+            stats = json.loads(growth.read_text())
+            stats.update(retained=len(p), final={"neutral": result["neutral"]})
+            save(folder / "clearance.json", stats)
 
     def export(self, blender=None, source=None):
         source = source or self.root

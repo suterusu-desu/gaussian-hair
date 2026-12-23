@@ -143,7 +143,7 @@ def frontal(s, probe, data, rng):
     lateral = unit(np.cross(n, tangent))
     vect = unit(
         tangent
-        + n * rng.uniform(0.25, 0.6, (len(a), 1))
+        + n * rng.uniform(0.08, 0.22, (len(a), 1))
         + lateral * rng.normal(0, 0.23, (len(a), 1))
     )
     stride = np.linalg.norm(a[:, k] - a[:, 1], axis=1, keepdims=True) / (k - 1)
@@ -275,7 +275,11 @@ def dress_part(scalp, probe, data, settings):
             & (y < scalp.config.tuft_y)
         )
         center = (abs(dx) < 0.27 * band) & (depth > 0) & (y < scalp.config.tuft_y)
-        crown *= (cross.any(1) & center.any(1))[:, None]
+        arch = settings.get("arch_mm")
+        if arch is None:
+            crown *= (cross.any(1) & center.any(1))[:, None]
+        elif not np.isfinite(arch) or arch <= 0:
+            raise ValueError("Invalid part arch height")
         active = crown > 0
         delta = np.zeros_like(y)
         if active.any():
@@ -286,8 +290,17 @@ def dress_part(scalp, probe, data, settings):
             rays[:, 1] = 1
             hit, _, distance = cast(scalp.scene, samples, rays)
             gap = origin + distance - y[active]
-            delta[active] = np.where(hit >= 0, np.maximum(gap - limit, 0), 0)
-            crown *= (np.where(center, delta, 0).max(1) > 0.5 * limit)[:, None]
+            if arch is not None:
+                # The vertical gap exaggerates stand-off at a sloping forehead.
+                # Convert the target arch to a local tangent-plane distance.
+                cosine = np.abs(scalp.normal[hit, 1])
+                side = ease(abs(dx[active]) / band)
+                target = arch * (1 + side) / np.maximum(cosine, 0.3)
+                excess = (gap - target).clip(0, arch * 2.8)
+                delta[active] = np.where(hit >= 0, excess * ease(cosine / 0.6), 0)
+            else:
+                delta[active] = np.where(hit >= 0, np.maximum(gap - limit, 0), 0)
+                crown *= (np.where(center, delta, 0).max(1) > 0.5 * limit)[:, None]
         fade = ease((np.arange(p.shape[1]) - 1) / 6)
         correction = gaussian_filter1d(delta * crown, 1.6, axis=1) * fade
         # Thin only the inner fan at the front edge, leaving distal waves intact.
@@ -310,6 +323,9 @@ def dress_part(scalp, probe, data, settings):
         q = block.copy()
         q[:, :, 1] += correction
         q[:, :, 1] -= 0.35 * feather * gaussian_filter1d(fan, 1.5, axis=1) * fade
+        if arch is not None:
+            outward = gaussian_filter1d(fan, 1.5, axis=1) * fade
+            q[:, :, 0] += np.sign(dx[:, :1]) * outward * arch
         sel = np.flatnonzero(np.max(abs(q[:, :, 1] - y), axis=1) > 0.05)
         ids.append(start + sel)
         candidates.append(q[sel])
@@ -351,7 +367,12 @@ def dress_part(scalp, probe, data, settings):
             rays[:, 1] = 1
             if len(i):
                 hit, _, gap = cast(scalp.scene, target, rays)
-                keep[start + i[(hit >= 0) & (gap > width) & (j > 1)]] = False
+                threshold = width
+                if "arch_mm" in settings:
+                    threshold = width + feather * ease(
+                        1 - (hi - target[:, 2]) / (2 * feather)
+                    )
+                keep[start + i[(hit >= 0) & (gap > threshold) & (j > 1)]] = False
             if "fringe_limit_mm" in settings:
                 limit_mm = settings["fringe_limit_mm"]
                 if not np.isfinite(limit_mm) or limit_mm <= 0:

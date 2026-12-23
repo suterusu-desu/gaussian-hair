@@ -52,13 +52,35 @@ def pigment(candidate, volume, splats):
         wt.sum(2)[..., None], 1e-8
     )
     local *= np.exp(-0.5 * (distance[:, :, :1] / 14) ** 2)
-    gain = np.exp(np.clip(1.65 * local.reshape(-1, 3, 3, 3).mean(2), -0.45, 0.36))
-    base = candidate["colors"]
+    # Use chromaticity for local variation. Residual studio light can
+    # darken roots slightly, but never raise the root or lower the tip.
+    signal = local.reshape(-1, 3, 3, 3).mean(2)
+    value = signal.mean(2, keepdims=True)
+    chroma = (signal - value).clip(-0.14, 0.14)
+    gain = np.exp(chroma)
+    base = candidate["colors"].astype(float)
     root = candidate.get("root_colors", base)
+    luma = np.array([0.2126, 0.7152, 0.0722])
+    mid = base @ luma
+    targets = [
+        np.minimum(root @ luma, mid) * np.exp(value[ids, 0, 0].clip(-0.24, 0)),
+        mid,
+        mid * np.exp(value[ids, 2, 0].clip(0, 0.12)),
+    ]
     for j, (key, anchor) in enumerate(
         [("root_colors", root), ("colors", base), ("tip_colors", base)]
     ):
-        candidate[key] = (anchor * gain[ids, j]).clip(0, 1).astype("f4")
+        color = anchor * gain[ids, j]
+        color *= (targets[j] / np.maximum(color @ luma, 1e-12))[:, None]
+        # Desaturate towards equal-energy gray if a channel leaves gamut.
+        blend = np.clip(
+            (1 - targets[j]) / np.maximum(color.max(1) - targets[j], 1e-10), 0, 1
+        )
+        candidate[key] = (
+            (targets[j][:, None] + blend[:, None] * (color - targets[j][:, None]))
+            .clip(0, 1)
+            .astype("f4")
+        )
     candidate.setdefault("root_fade", np.full(len(base), 0.28, "f4"))
     return {"locks": len(groups), "gain": np.percentile(gain, [5, 50, 95]).tolist()}
 

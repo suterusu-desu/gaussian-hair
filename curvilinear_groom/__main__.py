@@ -10,11 +10,11 @@ def main():
     parser.add_argument(
         "stage",
         choices=[
+            "run",
             "gaussians",
             "volume",
             "fit",
             "auto_seed",
-            "mesh_guides",
             "optimize",
             "groom",
             "finish",

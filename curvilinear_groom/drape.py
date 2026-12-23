@@ -6,7 +6,9 @@ from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 from .raycast import cast
 
 
-def shoulder_route(scene, vertices, points, start, margin, forward_locks=()):
+def shoulder_route(
+    scene, vertices, points, start, margin, forward_locks=(), *, hanging=False
+):
     """Choose the less disruptive side of the bust for each whole lock.
 
     Cast parallel to the capture depth axis to avoid a nearest-surface flip
@@ -51,15 +53,29 @@ def shoulder_route(scene, vertices, points, start, margin, forward_locks=()):
         offset = np.where(forward[:, None], front, rear)
         # Bound slope along the path independent of the number of stations.
         distance = np.linalg.norm(np.diff(p, axis=1), axis=2)
+        slope = 0.58
+        if hanging:
+            # Do not wrap hanging ends underneath an artificial bust cut.
+            # Carry clearance downstream and distribute the approach over
+            # the upper shaft rather than tracing the edge of the shoulder.
+            carried = np.maximum.accumulate(offset, axis=1)
+            # Relax back toward the observed guide below the shoulder.
+            below = (p[:, :, 1] - vertices[:, 1].max()).clip(min=0)
+            span = max(1, np.ptp(vertices[:, 0]) * 0.35)
+            offset = np.maximum(offset, carried * np.exp(-((below / span) ** 2)))
+            slope = 0.5
         for j in range(1, p.shape[1]):
             offset[:, j] = np.maximum(
-                offset[:, j], offset[:, j - 1] - 0.58 * distance[:, j - 1]
+                offset[:, j], offset[:, j - 1] - slope * distance[:, j - 1]
             )
         for j in range(p.shape[1] - 2, -1, -1):
             offset[:, j] = np.maximum(
-                offset[:, j], offset[:, j + 1] - 0.58 * distance[:, j]
+                offset[:, j], offset[:, j + 1] - slope * distance[:, j]
             )
-        smooth = gaussian_filter1d(maximum_filter1d(offset, 5, axis=1), 2, axis=1)
+        sigma = max(2, 15 / max(1, np.median(distance))) if hanging else 2
+        smooth = gaussian_filter1d(
+            maximum_filter1d(offset, int(2 * sigma) + 1, axis=1), sigma, axis=1
+        )
         fade = np.clip((np.arange(p.shape[1]) - 1) / 6, 0, 1)
         points[ids, :, 2] += smooth * np.where(forward, -1, 1)[:, None] * fade
 
@@ -143,7 +159,7 @@ def forward_wave(
     rank = np.empty(len(parent), float)
     rank[order] = np.linspace(0, len(indices) - 1, len(order))
     assignment = np.rint(rank).astype(int)
-    accepted = []
+    batches = []
     for j, guide in enumerate(arcs[ranked]):
         locks = np.flatnonzero(assignment == j)
         local = np.flatnonzero(np.isin(groups, locks))
@@ -157,8 +173,10 @@ def forward_wave(
         height = gaussian_filter1d(q[:, :, 1], 1, axis=1)
         t = ease((height - start) / (end - start))
         t[:, :2] = 0
+        phase = centers[groups[local], 2] - np.median(centers[locks, 2])
+        sample = height + t * np.tanh(phase[:, None] / 18) * spread_mm * 1.6
         for axis in (0, 2):
-            target = np.interp(height, arc[:, 1], arc[:, axis])
+            target = np.interp(sample, arc[:, 1], arc[:, axis])
             if spread_mm:
                 r = rank[groups[local]] - j
                 for sign in [-1, 1]:
@@ -168,26 +186,40 @@ def forward_wave(
                     other = neighbor[
                         np.r_[True, np.diff(np.maximum.accumulate(neighbor[:, 1])) > 0]
                     ]
-                    toward = np.interp(height, other[:, 1], other[:, axis])
+                    toward = np.interp(sample, other[:, 1], other[:, axis])
                     target += np.maximum(0, sign * r[:, None]) * (toward - target)
                 deviation = centers[groups[local], axis] - centers[locks, axis].mean()
                 target += spread_mm * np.tanh(deviation[:, None] / max(1, spread_mm))
             offset = anchor[rows, axis] - centers[groups[local], axis]
             residual = q[:, :, axis] - gaussian_filter1d(q[:, :, axis], 5, axis=1)
             q[:, :, axis] += t * (
-                target + offset[:, None] + 0.65 * residual - q[:, :, axis]
+                gaussian_filter1d(target, 1.6, axis=1)
+                + offset[:, None]
+                + 0.65 * residual
+                - q[:, :, axis]
             )
         shoulder_route(
-            scalp.scene, scalp.v, q, shoulder_mm, margin_mm, [(-1e6, 1e6, 1e6)]
+            scalp.scene,
+            scalp.v,
+            q,
+            shoulder_mm,
+            margin_mm,
+            [(-1e6, 1e6, 1e6)],
+            hanging=True,
         )
         # Redistribute stretched edges without disturbing the two pinned stations.
         from .hair_fit import resample
 
         for path in q:
             path[2:] = resample(path[1:], len(path) - 1)[1:]
-        good = qualified(scalp, probe, data, rows, q)
-        p[rows[good]] = q[good]
-        accepted.append(int(good.sum()))
+        batches.append((rows, q))
+    # Build the collision acceleration structure once for the whole proposal.
+    rows = np.concatenate([a for a, _ in batches])
+    q = np.concatenate([b for _, b in batches])
+    good = qualified(scalp, probe, data, rows, q)
+    p[rows[good]] = q[good]
+    stops = np.cumsum([len(a) for a, _ in batches])
+    accepted = [int(g.sum()) for g in np.split(good, stops[:-1])]
     return {"attempted": len(ids), "changed": sum(accepted), "by_guide": accepted}
 
 
@@ -229,3 +261,13 @@ def conform(scalp, points, profile):
         fair_part(
             points, scalp.part, profile["part_envelope_mm"], profile["part_band_mm"]
         )
+
+
+def shoulder_level(s):
+    # Detect the first flare beyond head width below the scalp.
+    cfg = s.config
+    lateral = abs(s.v[:, 0] - cfg.center_x)
+    flank = s.v[(lateral > 94 * cfg.scale) & (s.v[:, 1] > cfg.nape_y), 1]
+    if not len(flank):
+        return None
+    return float(max(cfg.nape_y, np.percentile(flank, 1) - 45 * cfg.scale))

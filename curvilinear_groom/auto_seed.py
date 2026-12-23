@@ -70,10 +70,15 @@ def boundary(mesh, volume):
         part.append([depth, previous])
     if len(part) < 2:
         part = [[low[2], center[0]], [high[2], center[0]]]
+    part = np.asarray(part)
+    part[:, 1] = gaussian_filter1d(part[:, 1], 1.25)
+    # Extend the frontal line to the mask and avoid a kink at the whorl.
+    if part[0, 0] > low[2]:
+        part = np.vstack([[low[2], part[0, 1]], part])
     return {
         "height_by_z": np.column_stack([z, gaussian_filter1d(levels, 0.65)]).tolist(),
         "part_x_by_z": np.asarray(part).tolist(),
-        "width": max(0.6, scale * 0.016),
+        "width": max(0.6, scale * 0.012),
     }
 
 
@@ -93,7 +98,7 @@ def streamlines(volume, cloud, weights, count, seed=42):
     if type(count) is not int or not 1 <= count <= 4096:
         raise ValueError("Invalid guide count")
     rng = np.random.default_rng(seed)
-    lo, hi = np.percentile(cloud[:, 1], [1, 99])
+    lo, hi = np.percentile(cloud[:, 1], [0.5, 99.7])
     step = max(1.0, (hi - lo) / 82)
     start = cloud[
         (cloud[:, 1] > lo + 0.35 * (hi - lo)) & (cloud[:, 1] < lo + 0.62 * (hi - lo))
@@ -199,3 +204,69 @@ def seed(scalp, volume, splats, count):
         "confidence": np.ones(len(curves)),
         "view": np.full(len(curves), -1),
     }
+
+
+def combine(automatic, manual):
+    # Old recipes address lifted strokes by ordinal. Preserve that prefix.
+    return {k: np.concatenate((manual[k], values)) for k, values in automatic.items()}
+
+
+def local_bounds(inferred, authored):
+    from .config import hairline
+
+    result = dict(inferred)
+    if not authored:
+        return result
+    if set(authored) - set(inferred):
+        raise ValueError("Unknown boundary field")
+    # Validate the incoming control order before merging intervals.
+    hairline(np.array([[0, 0, 0], [1, 1, 1]]), result | authored)
+    for key in ("height_by_z", "part_x_by_z"):
+        if key in authored:
+            knots = np.asarray(authored[key])
+            base = np.asarray(inferred[key])
+            result[key] = np.vstack(
+                (base[base[:, 0] < knots[0, 0]], knots, base[base[:, 0] > knots[-1, 0]])
+            ).tolist()
+    if "width" in authored:
+        result["width"] = authored["width"]
+    return result
+
+
+def defaults(mesh, volume, style, source):
+    if style.get("preset") == "classic":
+        return style
+    v = mesh["vertices"][domain(mesh)[0]]
+    scale = np.ptp(v[:, 0]) / 146
+    active = np.flatnonzero((volume.density * volume.support).max(axis=(0, 2)) > 0.001)
+    hanging = (
+        len(active) > 0
+        and volume.origin[1] + active[-1] * volume.step > v[:, 1].max() + 95 * scale
+    )
+    options = {
+        "cohesion": 0.86,
+        "flow_strength": 0.78,
+        "edge_thinning": 0.34,
+        "pigment_variation": 0.46,
+        "tip_taper": 0.5,
+        "part_fraction": 0.105,
+        "split_probability": 0.018,
+        "split_start": 0.88,
+        "support_depth_mm": float(np.clip(110 * scale, 10, 245)),
+        "drape_fraction": 0.22 if hanging else 0,
+    }
+    if source.exists() and "color" not in style:
+        with np.load(source) as field:
+            if "rgb" in field:
+                # Fit a dark diffuse anchor from robust RGB, suppressing specular tails.
+                x = field["x"]
+                valid = volume.lookup(volume.support, x) > 0.2
+                rgb = field["rgb"][valid]
+                if len(rgb):
+                    options["color"] = (
+                        0.24 * np.median(rgb, axis=0).clip(0.02, 1) ** 1.52
+                    ).tolist()
+    options.update(style)
+    if "color" in options and "root_color" not in options:
+        options["root_color"] = (np.asarray(options["color"]) * 0.23).tolist()
+    return options

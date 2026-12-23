@@ -61,9 +61,11 @@ class Scalp:
         zx = np.asarray(bounds["part_x_by_z"])
         self.part = zx
         distance = np.abs(x - np.interp(z, *zx.T))
-        distance = np.hypot(distance, np.maximum(z - zx[-1, 0], 0))
-        part = np.where(
-            y < self.config.part_y, np.clip(distance / bounds["width"], 0, 1), 1
+        end = zx[-1, 0]
+        fade = np.clip((end - z) / max(0.25 * (end - zx[0, 0]), 1e-6), 0, 1)
+        strength = fade**2 * (3 - 2 * fade)
+        part = 1 - strength * np.maximum(0, 1 - distance / bounds["width"]) * (
+            y < self.config.part_y
         )
         ok = np.where((boundary > 0) & exterior)[0]
         normals = np.zeros_like(self.v)

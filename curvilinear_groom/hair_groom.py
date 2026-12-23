@@ -218,7 +218,18 @@ def part_extensions(scalp, primary, count, rng):
     chord = np.linalg.norm(to - roots[:, None], axis=2, keepdims=True)
     start = roots[:, None]
     normal = scalp.normal[h, None]
-    first = start + 0.46 * chord * normal
+    if scalp.config.legacy:
+        first = start + 0.46 * chord * normal
+    else:
+        # A normal-only control handle balloons on long locks. Follow the
+        # lateral tangent and bound lift in physical units instead.
+        travel = to - start
+        planar = unit(travel - normal * (travel * normal).sum(2, keepdims=True))
+        first = (
+            start
+            + 0.35 * chord * planar
+            + np.minimum(7 * scalp.config.scale, 0.2 * chord) * normal
+        )
     tangent = unit(path[:, end + 1 : end + 2] - path[:, end - 1 : end])
     second = to - 0.36 * chord * tangent
     path[:, : end + 1] = (
@@ -240,6 +251,10 @@ def part_extensions(scalp, primary, count, rng):
 def primary_curves(curves, roots, stations=None):
     """Keep one station count across a batch, including its longest lock."""
     paths = gaussian_filter1d(curves, 1.05, axis=1)
+    long = np.ptp(curves[:, :, 1], axis=1) > 215
+    if long.any():
+        paths[long] = gaussian_filter1d(curves[long], 0.63, axis=1, mode="nearest")
+        paths[long, -1] = curves[long, -1]
     lengths = np.linalg.norm(np.diff(paths, axis=1), axis=2).sum(1)
     lengths += np.linalg.norm(paths[:, 0] - roots, axis=1)
     # Leave room below the 9 mm release limit for tip extension, curl and scatter.
@@ -289,7 +304,7 @@ def drape(scalp, primary, rng, count):
         start = dist.argmin(1)[:, None] / (n - 1)
         u = np.linspace(0, 1, n)[None, :]
         paths = sample(
-            locks, start + (1 - start) * u * rng.uniform(0.95, 1.01, (count, 1))
+            locks, start + (1 - start) * u * rng.uniform(0.97, 1.01, (count, 1))
         )
         paths += scatter(paths, rng, rng.uniform(1, 7, (count, 1, 1)) * cfg.scale, 0)
         paths = place_roots(paths, roots, scalp.normal[h], 7)
@@ -341,8 +356,31 @@ def follow_flow(volume, paths, strength):
 def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
     """Outer photographic guides and shorter inferred fibers under them."""
     part_count = round(count * scalp.config.part_fraction)
+    if part_count:
+        # An isolated patch or side shave may have no supported crown.
+        x, y, z = scalp.centers[scalp.eligible].T
+        offset = abs(x - np.interp(z, *scalp.part.T))
+        near = (
+            (y < scalp.config.tuft_y) & (z > scalp.part[0, 0]) & (z < scalp.part[-1, 0])
+        )
+        side = fit["curves"][:, 5, 0] - np.interp(fit["curves"][:, 5, 2], *scalp.part.T)
+        if (
+            not (
+                near
+                & (offset > 0.5 * scalp.part_width)
+                & (offset < 8 * scalp.part_width)
+            ).any()
+            or not side.min() < 0 < side.max()
+        ):
+            part_count = 0
     count -= part_count
     hanging = round(count * scalp.config.drape_fraction)
+    if (
+        hanging
+        and (fit["curves"][:, -1, 1] - fit["curves"][:, 0, 1]).max()
+        <= 130 * scalp.config.scale
+    ):
+        hanging = 0
     count -= hanging
     outer = round(count * (0.54 if sections else 0.45))
     inner = round(count * 0.15)
@@ -352,9 +390,8 @@ def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
     idx = rng.choice(len(primary), outer, p=weight / weight.sum())
     width = fit["width"][idx, None, None]
     t = np.linspace(0, 1, primary.shape[1])[None, :]
-    p = sample(
-        primary[idx], t * rng.uniform(0.89 if sections else 0.81, 1.05, (outer, 1))
-    )
+    low, high = (0.955, 1.012) if cfg.cohesion else (0.89 if sections else 0.81, 1.05)
+    p = sample(primary[idx], t * rng.uniform(low, high, (outer, 1)))
     root, host, bary = attach(scalp, p[:, 0], rng, 1.65 * width[:, 0])
     if cfg.cohesion:
         # A parallel offset in the transported normal plane retains wave phase.
@@ -395,7 +432,9 @@ def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
     chosen = near[np.arange(inner), rng.integers(0, 10, inner)]
     guide, index = np.divmod(chosen, cut)
     start = index[:, None] / (primary.shape[1] - 1)
-    u = start + (1 - start) * t * rng.uniform(0.68, 1.02, (inner, 1))
+    u = start + (1 - start) * t * rng.uniform(
+        0.93 if cfg.cohesion else 0.68, 1.02, (inner, 1)
+    )
     q = sample(primary[guide], u)
     q += scatter(q, rng, rng.uniform(0.4, 4, (inner, 1, 1)), 1.25 * (1 - cfg.cohesion))
     q = place_roots(q, r, scalp.normal[h], 3.5)
@@ -427,6 +466,12 @@ def bundles(scalp, fit, probe, rng, count, sections=False, profile=None):
         for start in range(0, len(p), 1024):
             sl = slice(start, start + 1024)
             p[sl] = follow_flow(scalp.volume, p[sl], cfg.flow_strength)
+    if not profile or "shoulder_y_mm" not in profile:
+        from .drape import shoulder_level, shoulder_route
+
+        level = shoulder_level(scalp)
+        if level is not None:
+            shoulder_route(scalp.scene, scalp.v, p, level, 7 * cfg.scale)
     if profile:
         from .drape import conform
 

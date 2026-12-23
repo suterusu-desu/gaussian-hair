@@ -1,22 +1,22 @@
 # Curvilinear Groom
 
-Reconstruct rooted hair on a masked triangle mesh using calibrated images and splats, or an aligned hair sculpt. The result is an editable set of tapered curves with physical radii, per-fiber colors, barycentric attachments and guide associations. All fitting and rendering runs locally.
+Reconstruct rooted hair on a masked triangle mesh using calibrated images, a Gaussian field and optional artist traces. The result is an editable set of tapered curves with physical radii, per-fiber colors, barycentric attachments and guide associations. All fitting and rendering runs locally.
 
 ```text
-RGB + hair alpha + cameras   -->  anisotropic 3D Gaussians
-           |                               |
-           +----> tangent flow       density + support
-                       |                   |
-masked mesh + part --> depth-tested stroke lift --> connected guides
-                                                       |
-                             multi-view curve optimization
-                                                       |
-         root-frame expansion + undercoat + curls + wisps
-                                                       |
-       tapered clearance --> Curves / Alembic / GLB lines / LSS
+RGB + hair alpha + cameras  -->  anisotropic 3D Gaussians
+                                       |
+masked host  -->  estimated part + covariance streamlines
+                                       |
+optional strokes + bounds   -->  multi-view guide fitting
+                                       |
+                    rooted locks, children and tapered wisps
+                                       |
+             settling, part exchange, screening and draping
+                                       |
+         radius checks  -->  Curves / Alembic / GLB lines / LSS
 ```
 
-You can trace guides automatically or supply oriented strokes, a hairline and a part. Occluded growth is inferred. The optimized grayscale appearance is separate from the fiber material.
+All jobs start with automatic covariance tracing and scalp boundary estimation. Artist strokes and control intervals add local information. Occluded growth is inferred. The optimized grayscale appearance is separate from the fiber material.
 
 ## Install from a checkout
 
@@ -59,57 +59,24 @@ The Gaussian stage carves candidate centers in the training visual hull and fits
 
 Read fit.json for normalized matte L1, premultiplied grayscale L1 and undirected flow error before, midway and after fitting. The comparison and detail plates show the final geometry. render-metrics.json measures soft mask IoU, normalized mask L1 and mean absolute RGB error over target hair. The curve loss and final Cycles metrics have different meanings. Loose ends, broad waves and the width of the part are useful visual checks.
 
-## Automatic guides from splats
+## Default reconstruction
 
-For an unannotated version of the example, omit `strokes`, `contours` and `bounds` from its JSON before the volume step. Keep the host masks and calibration. Set the following top-level fields in your own camera job as appropriate.
-
-```json
-{
-  "auto_seed": {"count": 128},
-  "size": 224,
-  "optimization": {"knot_mm": 18, "batch": 4, "fine": 448},
-  "settling": {"margin_mm": 3.5, "spacing_mm": 0.6},
-  "color_mode": "splat"
-}
-```
+Use a calibrated camera manifest as described below. No artist annotations or separate recipe are required.
 
 ```sh
-curvilinear-groom volume capture.json
-curvilinear-groom auto_seed capture.json
-curvilinear-groom optimize capture.json --device cuda
-curvilinear-groom groom capture.json
-curvilinear-groom finish capture.json
-curvilinear-groom export capture.json
+curvilinear-groom run capture.json --device cuda
+curvilinear-groom export capture.json --blender blender
 ```
 
-Run `gaussians` first if you have no field. Use `flat` color when the field lacks normalized RGB. Without strokes, `fit` runs automatic seeding. With strokes it uses the artist traces. A supplied boundary wins over the estimate. Otherwise the automatic path samples supported mass along scalp rays and follows a low-mass seam with changes in the signless orientation tensor. Inspect `bounds.json` and `initial.npz`. Shaft traces integrate in both directions and backtrack onto eligible faces. Count is a proposal budget. Upright, hanging locks work best. Horizontal styles, isotropic splats, braids and deep occlusion can require artist traces.
+Omit the device flag for CPU. The run command reuses a supplied field or a local splats.npz. If neither exists it fits a field. It then runs volume, fit, optimize, groom and finish. Each stage is also callable separately. Use a fresh job folder for different inputs.
 
-The optional optimizer uses natural cubic offsets in arc length with 11 knots minimum and a cap at the guide sample count for long guides. It averages up to eight training views per step, penalizes second differences and increases training resolution halfway through. Holdouts stay at the original resolution. Omit `optimization` to use the legacy 11-knot single-view fit.
+- **Guide fitting.** Scalp rays sample optical mass. A low-mass channel with changes in the signless orientation tensor suggests the part. Supported shaft traces integrate the principal covariance field in both directions and attach to eligible faces. Optional `auto_seed.count` budgets proposals. `auto_seed` and `fit` invoke the same stage. Both retain automatic guides when strokes are present. The manual guides come first to preserve legacy guide indices. Supplied part or height controls affect their own depth interval. Look at bounds.json, style.json and initial.npz.
+- **Optimization.** Natural cubic offsets use arc length, at least 11 knots and a cap at the sample count for long guides. The batched objective penalizes second differences. CUDA defaults to four training views per update and 224 to 448 resolution. Evaluation stays at the starting resolution. Adjust `optimization.knot_mm`, `batch` (1–8) and `fine` to control work.
+- **Growth and finish.** Measured flow, the host surface and support volume guide root departure, shoulder placement, and the rear envelope. Spacing relaxes crowded samples while preserving the seated edge. `settling` can adjust `margin_mm`, `spacing_mm`, `threshold` and `max_move_mm`. Distance-based taper preserves mass through long bends. The part fades into the whorl.
+- **Refinement.** Finish includes Hungarian crossing exchange, frontal tangent variation and training-only optical screening of measured arcs and rear infill. The automatic part arch target is 6.5 mm at unit scale, measured along the local scalp normal. Eligible shoulder hosts receive a final front drape from fitted guides on each supported side. Below the host, the hem follows measured terminal support. A horizontal density transfer spreads the inner curtain into neighboring gaps with rear splat support. The finished archive is groom.npz. Inspect check.json, growth/clearance.json and the production directory for the generated plan, screening decisions, dressing and drape reports. Clearance includes all shaft edges and an unseated radius test against excluded triangles at the root. This is a static host check. Spacing does not guarantee pairwise hair separation.
+- **Pigment.** With normalized splat `rgb` (N,3) the relative preset estimates a diffuse palette. Clump-smoothed local chromaticity modulates the root, shaft and tip. Luminance is constrained to increase or stay level. An explicit `color_mode` of `flat` retains the configured palette. Blender reads curve attributes with `reviewed_material(gradient=True, tips=True)` for the three-anchor ramp. Older consumers retain the shaft color. Apply `boundary_fade` before the per-corner scalp mask to soften excluded edges.
 
-With `color_mode` set to `splat`, provide normalized `rgb` (N,3) in the splat archive. Optical weights, trimmed log color and a broad local illumination estimate produce bounded gains at the root, middle and tip of each parent lock. These modulate the configured linear palette. This is approximate shading removal. Strong localized illumination can still affect the result. Blender uses curve attributes and the hair intercept with `reviewed_material(gradient=True, tips=True)`. Older readers retain the shaft color. `boundary_fade` can multiply the scalp density before applying the per-corner mask.
-
-Optional `settling` pulls distant shafts toward supported density above `threshold` (default 0.012) with bounded displacement (`max_move_mm`, default 4). A sparse nearest-pair constraint separates crowded shaft samples. The two seated stations stay fixed. This does not guarantee strand-to-strand separation. Final clearance tests include excluded triangles on the seated edge and all host triangles along the shaft.
-
-## Sculpted hair without cameras
-
-Use a fresh folder with an aligned bust, binary masks and a second, sculpted hair mesh. Both meshes accept GLB, geometry OBJ or indexed NPZ. A separate hair shell is preferable to a combined sculpt with facial relief.
-
-```json
-{
-  "mesh": "host.glb", "mm_per_unit": 1000, "masks": "labels.npz",
-  "mesh_guides": {"shell": "hair.obj", "mm_per_unit": 1000, "count": 128}
-}
-```
-
-```sh
-curvilinear-groom mesh_guides capture.json
-curvilinear-groom groom capture.json
-curvilinear-groom finish capture.json
-curvilinear-groom check capture.json
-curvilinear-groom export capture.json
-```
-
-Ridge tracing links crests across cylindrical depth sections using tangent and depth continuity. The shell supplies a support volume. Camera fitting and photographic pruning are skipped. Sparse tessellation, overlapping sheets and hidden waves can leave straight or repeated locks.
+Upright hanging hair is the best-supported case. Horizontal styles, braids, severe occlusion and isotropic fields can require extra traces. Align the collision host and supply its binary masks before running.
 
 ## Local MCP quickstart
 
@@ -120,7 +87,7 @@ curvilinear-groom-mcp --root ./jobs
 
 Configure the client for stdio using that executable and an absolute jobs directory. Prepare each trusted job as a dedicated writable folder such as `jobs/demo` with `capture.json` and flat, local asset filenames. Only the operator chooses the root. Keep other writers out while serving. Links, special files, path components, external GLB resources and OBJ material references are rejected. Jobs can overwrite their own stage outputs. Use the CLI for an external Blender process, GPU selection or an artist recipe.
 
-All six tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with an additional `stage` chosen from `gaussians`, `volume`, `fit`, `mesh_guides`, `optimize`, `groom`, `finish` or `motion` in pipeline order. Use `auto_seed` in place of fit for explicit tracing. `check_clearance` audits the base groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate.
+All six tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `volume`, `fit`, `optimize`, `groom`, `finish` or `motion` in pipeline order. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate.
 
 ## Input contract
 
@@ -131,7 +98,7 @@ Use the generated capture.json as a worked example. Paths are relative to that f
 - matte_mode may be supplied with mattes naming aligned (N,H,W) unsigned or normalized floating hair alpha, chroma with palette listing RGB byte triplets and optional Lab tolerance and background RGB, or dark for the original solid-background detector. Supplied masks work best when hair and skin colors overlap. Chroma and dark assume a plain background.
 - mesh names an NPZ with vertices and zero-based triangles, or an OBJ or GLB. Convert positions with mm_per_unit, e.g. 1000 for metres. Inputs must already have the working orientation and outward winding. Provide binary scalp and exclude vertex masks or scalp_faces and exclude_faces face masks, inline in NPZ or via a masks NPZ. Match indices after import. Exclusions win. Include ears, neck and any shoulder collision geometry. Optional triangle_uvs and triangle_udim_tiles carry root UVs. Missing UVs give placeholder zeros. A pre-exported GNM group_names/groups archive can supply skin_exterior and ears instead, with explicit hairline bounds.
 - bounds contains increasing [z,y] height_by_z and [z,x] part_x_by_z control pairs plus positive width in mm. Defaults use the masked mesh. style overrides fields of GroomConfig including linear color, and part_fraction from 0 to 0.5 for extra same-side growth along a visible part. The classic preset with dark matte preserves the legacy style frame. Override the geometry for a different head.
-- For long waves, `style.support_depth_mm` controls how far to look along scalp normals for volume support (2–250 mm, default 30). `style.drape_fraction` sets the share of remaining bundles that follow hanging locks after reserving part roots (0–0.9, default 0). Use it only with measured long locks. Sampling grows beyond 52 stations for long guides, while the 9 mm segment limit stays in force. Supply a shoulder mesh if shoulder clearance matters.
+- For long waves, `style.support_depth_mm` controls how far to look along scalp normals for volume support (2–250 mm, scaled from head width). `style.drape_fraction` sets the share of remaining bundles that follow hanging locks after reserving part roots (0–0.9, inferred from length). Use it only with measured long locks. Sampling grows beyond 52 stations for long guides, while the 9 mm segment limit stays in force. Supply a shoulder mesh if shoulder clearance matters.
 - For conflicting silhouettes, `hair_wisps.supported_routes` checks artist edits against an explicit subset of training views of the affected layer. Rejected edits revert to the original strand. Record the subset, inspect opposite views and run the full clearance check on the merged groom.
 - strokes maps a frame number string to lists of [width_mm,u0,v0,u1,v1,...] from root toward tip. Include overlapping views. A stroke needs at least three stations supported by the volume. The optional splats archive contains x (N,3), cov (N,3,3) in square millimetres, opacity (N,) in [0,1], and train listing all actual upstream training row IDs. Skip gaussians if supplying this archive. Provenance is a producer declaration.
 - kernel accepts beta or gaussian. Set steps, size, bundles, copies, sections, curls and wisps to control cost and refinement. Optional profile supplies axis_limits_mm (y, left, right), center_mm, nape_mm and crown_mm for the side-band pass. See hair_profile.compact for sign conventions. Use trusted local inputs and tools only.
@@ -140,7 +107,7 @@ Use the generated capture.json as a worked example. Paths are relative to that f
 
 On the relative preset, set `style.cohesion` toward 1 to suppress independent scatter, `flow_strength` to blend in the local principal axes of elongated splats and `tip_taper` to narrow the child bundle toward its ends. All three are fractions. Set `split_probability` and `split_start` for the fraction chosen for tip breakup and the fractional station where it begins. A narrower part and an increased `part_fraction` can supply full-length locks close to a seam.
 
-Set `root_color` and `color` as linear RGB triples. The root shade transitions to the shaft over `root_fade`. `pigment_variation` scales fiber variation. `edge_brightening` and `edge_thinning` default to zero on the relative preset. In Blender use `configure_cycles`, `reviewed_material` with the gradient enabled and `shade_scalp` with a feathered `scalp_mask` on the eligible mesh.
+Set `root_color` and `color` as linear RGB triples. The root shade transitions to the shaft over `root_fade`. `pigment_variation` scales fiber variation. The default pipeline uses zero edge brightening and finer edge radii. In Blender use `configure_cycles`, `reviewed_material` with the gradient enabled and `shade_scalp` with a feathered `scalp_mask` on the eligible mesh.
 
 For a neck cutout, the optional top-level `bust_cut_mm` is [height, rear depth]. In front-facing views (W[2,2] > 0.2), samples at or below this height and at or behind this depth are unobserved. Side and rear cameras still constrain them. This does not add collision geometry.
 
@@ -148,7 +115,7 @@ For a mesh with a neck and shoulders, set `profile.shoulder_y_mm` to the height 
 
 To limit proud arcs close to the part, supply `profile.part_envelope_mm` as increasing [z, upper y] pairs and `part_band_mm` as a positive lateral falloff distance. Use these options alongside the side-band profile fields above. With an explicit scalp domain, `scalp_fade` can soften the transition into skin independently of sparse volume density. Pass the result through `scalp_mask` with only eligible scalp triangles.
 
-After finish, an optional JSON recipe drives a separate refinement pass. Install the fit extra for CPU optical screening with Numba.
+Optional artist edits are layered on the checked default. Supply a `refine` object in the manifest to apply them at finish, or use a separate JSON recipe after finish to preserve both versions. Install the fit extra for CPU optical screening with Numba.
 
 ```sh
 python -m curvilinear_groom refine capture.json --recipe locks.json
@@ -165,7 +132,7 @@ python -m curvilinear_groom motion capture.json --refined
 - In `dress_part`, optional `seam_mm` rejects strands that cross higher than this gap over the scalp in the specified depth range. Optional `fringe_limit_mm` with that setting also removes frontal outliers extending past the hairline.
 - Optional `dress_part` applies after optical selection. Set `depth_range_mm` (increasing depth pair), `width_mm` (lateral reach), `lift_mm` (target height over the scalp), `feather_mm` (transition length) and `opening_mm` (half-width of the frontal fan). The solver eases high opposing crossings down and tapers fibers at the frontal boundary. It retains the original curve if no trial passes. Review the final result separately from the earlier optical scores.
 
-The solver pairs opposite crossings along the part, exchanges tails with cubic bridges and fairs local hairline departures. Both strands in a pair must pass the turn and skin checks. Stereo, arc and underlayer proposals retain the seated edge. Optical screening tests whole candidate families after geometry rejection. It uses skin depth and transmission exp(−coverage), requiring increased hair support and no increase in background coverage summed across views. Inspect per-view changes in `refined/screen.json` and the full neutral check in `refined/check.json`. The unrefined archive remains available. Always start in a fresh directory if input assets change.
+The solver pairs opposite crossings along the part, exchanges tails with cubic bridges and fairs local hairline departures. Both strands in a pair must pass the turn and skin checks. Stereo, arc and underlayer proposals retain the seated edge. Optical screening tests whole candidate families after geometry rejection. It uses skin depth and transmission exp(−coverage), requiring increased hair support and no increase in background coverage summed across views. Inspect per-view changes in `refined/screen.json` and the full neutral check in `refined/check.json`. The default archive remains available for separate recipe edits. Always start in a fresh directory if input assets change.
 
 ## Python and output
 
