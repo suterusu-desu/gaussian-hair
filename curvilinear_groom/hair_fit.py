@@ -16,10 +16,20 @@ from .raycast import EmbreeScene, TriangleMesh, cast
 from .strand_binding import unit
 
 
+def wander(x, z, width):
+    """Stagger follicles along the part so it reads as skin between hairs, not a cut."""
+    u, v = z / width, x / width
+    return width * (
+        0.30 * np.sin(1.31 * u + 0.4)
+        + 0.24 * np.sin(2.83 * u + 1.7 * np.sin(0.9 * v))
+        + 0.20 * np.sin(5.17 * u + 2.1 * v)
+    )
+
+
 class Scalp:
     """Hairline eligibility combines a hand-bounded region with local volumetric evidence."""
 
-    def __init__(self, mesh, volume, bounds=None, style=None):
+    def __init__(self, mesh, volume, bounds=None, style=None, measured=False):
         self.v = np.asarray(mesh["vertices"])
         if self.v.dtype.kind != "f":
             self.v = self.v.astype(float)
@@ -54,13 +64,15 @@ class Scalp:
         self.config = GroomConfig.derive(points, bounds, style)
         self.volume = volume
         self.part_width = bounds["width"]
+        self.measured = measured
+        self.torso = None
         x, y, z = self.v.T
         self.boundary = np.asarray(bounds["height_by_z"])
         edge = np.interp(z, *self.boundary.T)
         boundary = np.clip(0.5 + (edge - y) / 6, 0, 1)
         zx = np.asarray(bounds["part_x_by_z"])
         self.part = zx
-        distance = np.abs(x - np.interp(z, *zx.T))
+        distance = np.abs(x - np.interp(z, *zx.T) - wander(x, z, bounds["width"]))
         end = zx[-1, 0]
         fade = np.clip((end - z) / max(0.25 * (end - zx[0, 0]), 1e-6), 0, 1)
         strength = fade**2 * (3 - 2 * fade)
@@ -77,7 +89,16 @@ class Scalp:
         evidence = volume.lookup(volume.density, samples) * volume.lookup(
             volume.support, samples
         )
-        strength = 1 - np.exp(-evidence.sum(1) * 2)
+        # Hair lies thin beside a part because it has only just left the skin,
+        # not because fewer follicles grow there. Depth of hair sets the density
+        # only when no direction was measured to say where the hair is rooted.
+        strength = 1 - np.exp(-evidence.sum(1) * (20 if measured else 2))
+        if measured and (strength > 0.5).any():
+            # Close small unphotographed gaps between scalp with hair over it.
+            gap = cKDTree(self.v[ok][strength > 0.5]).query(self.v[ok], workers=-1)[0]
+            strength = np.maximum(
+                strength, np.clip(2 - gap / (8 * self.config.scale), 0, 1)
+            )
         self.density = np.zeros(len(self.v))
         self.density[ok] = strength * boundary[ok] * part[ok]
         self.prob = self.area * self.density[self.t].mean(1) * eligible
@@ -90,13 +111,24 @@ class Scalp:
         self.uv = mesh.get("triangle_uvs", np.zeros((len(self.t), 3, 2)))
         self.udim = mesh.get("triangle_udim_tiles", np.full(len(self.t), 1001))
 
-    def zbuffer(self, W, K, shape):
+    def zbuffer(self, W, K, shape, hair=None):
+        """Depth of the host at each pixel.
+
+        Photographs may leave out the body below the neck. With `hair`, a clear
+        pixel where that body would stand hides whatever lies behind it, since
+        the backdrop seen there is a cutout and not evidence against the hair.
+        """
         y, x = np.indices(shape, dtype="f4")
         rays = np.stack((x.ravel() + 0.5, y.ravel() + 0.5, np.ones(x.size, "f4")), 1)
         d = rays @ np.linalg.inv(K).T @ W[:3, :3]
         o = np.broadcast_to(-W[:3, 3] @ W[:3, :3], d.shape)
         hit, _, z = cast(self.scene, o, d)
-        return np.where(hit >= 0, z, np.inf).reshape(shape)
+        depth = np.where(hit >= 0, z, np.inf)
+        if hair is not None and self.torso is not None:
+            clear = np.flatnonzero(hair.ravel() < 0.5)
+            hit, _, z = cast(self.torso, o[clear], d[clear])
+            depth[clear] = np.minimum(depth[clear], np.where(hit >= 0, z, np.inf))
+        return depth.reshape(shape)
 
     def save(self, out, size=2048):
         ids = self.eligible

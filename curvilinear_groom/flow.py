@@ -1,0 +1,255 @@
+"""Measure 3D strand directions by intersecting image tangents across calibrated views.
+
+A strand seen in one image lies in the plane through the camera and its image
+tangent. The axis closest to those planes over every view that sees the point is
+the strand direction. Gaussian covariances only describe how mass was packed, so
+their long axes are used for nothing here except an independent comparison.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+
+import cv2
+import numpy as np
+from scipy.spatial import cKDTree
+
+from .raycast import EmbreeScene, TriangleMesh, cast
+from .strand_binding import unit
+
+ANGLES = np.arange(24) * np.pi / 24
+
+
+def filters():
+    """Zero-mean second-derivative line detectors for fine fibers and small locks."""
+    y, x = np.mgrid[-9:10, -9:10].astype("f4")
+    bank = []
+    for width, length in ((1.15, 3.2), (1.9, 4.6)):
+        for a in ANGLES:
+            u = x * np.cos(a) + y * np.sin(a)
+            v = -x * np.sin(a) + y * np.cos(a)
+            k = (1 - (v / width) ** 2) * np.exp(
+                -0.5 * (v / width) ** 2 - 0.5 * (u / length) ** 2
+            )
+            k -= k.mean()
+            bank.append(k / abs(k).sum())
+    return bank
+
+
+BANK = filters()
+
+
+def tangents(rgb, matte):
+    """Double-angle image tangent with length in [0,1], and line contrast in [0,1]."""
+    rows, cols = np.nonzero(matte > 0.02)
+    axis = np.zeros((*matte.shape, 2), "f4")
+    contrast = np.zeros(matte.shape, "f4")
+    if not len(rows):
+        return axis, contrast
+    box = np.s_[
+        max(rows.min() - 12, 0) : rows.max() + 13,
+        max(cols.min() - 12, 0) : cols.max() + 13,
+    ]
+    axis[box], contrast[box] = _tangents(rgb[box], matte[box])
+    return axis, contrast
+
+
+def _tangents(rgb, matte):
+    alpha = matte.astype("f4")
+    light = np.log(rgb.astype("f4") @ np.float32([0.299, 0.587, 0.114]) / 255 + 0.03)
+    # Fill the backdrop with the hair's own mean so the silhouette is not a line.
+    light = light * alpha + (1 - alpha) * (light * alpha).sum() / max(alpha.sum(), 1)
+    energy = np.stack([abs(cv2.filter2D(light, -1, k)) for k in BANK])
+    energy = energy.reshape(2, len(ANGLES), *light.shape)
+    energy = np.maximum(energy - energy.mean(1, keepdims=True), 0) ** 2
+    energy = energy.sum(0)
+    axis = np.stack(
+        [np.tensordot(f(2 * ANGLES), energy, 1) for f in (np.cos, np.sin)], -1
+    ).astype("f4")
+    total = cv2.GaussianBlur(energy.sum(0), (0, 0), 1.6)
+    axis = cv2.GaussianBlur(axis, (0, 0), 1.6) / (total[..., None] + 1e-9)
+    root = np.sqrt(total)
+    inside = cv2.erode((alpha > 0.8).astype("u1"), np.ones((7, 7), "u1"))
+    return axis, root / (root + 0.012) * inside
+
+
+class Sight:
+    """Which points a camera sees, given the hair in front of them and the host.
+
+    The front of the hair is where a third of the light is absorbed, not the nearest
+    fiber, so a single flyaway cannot hide the layer behind it.
+    """
+
+    def __init__(self, mesh, splats, tolerance, cell=4):
+        self.points = np.asarray(splats["x"], "f4")
+        self.tolerance = tolerance
+        self.cell = cell
+        sigma = np.sqrt(np.maximum(np.linalg.eigvalsh(splats["cov"]), 0))
+        self.mass = (
+            -np.log1p(-np.clip(splats["opacity"], 0, 0.9999))
+            * 2
+            * np.pi
+            * sigma[:, 1]
+            * sigma[:, 2]
+        )
+        v, t = mesh["vertices"], mesh["triangles"]
+        self.scene = EmbreeScene()
+        self.handle = TriangleMesh(
+            self.scene, np.ascontiguousarray(v, "f4"), np.ascontiguousarray(t, "i4")
+        )
+
+    def __call__(self, W, K, shape):
+        h, w = shape
+        q = self.points @ W[:3, :3].T + W[:3, 3]
+        uv = q @ K.T
+        uv = uv[:, :2] / uv[:, 2:]
+        ids = np.flatnonzero(((uv >= 0) & (uv < [w - 1, h - 1])).all(1) & (q[:, 2] > 0))
+        z = q[ids, 2]
+        cols, rows = (uv[ids] // self.cell).astype(int).T
+        bins = rows * (w // self.cell + 1) + cols
+        order = np.lexsort((z, bins))
+        bins, ids, z = bins[order], ids[order], z[order]
+        depth = np.cumsum(self.mass[ids] * (K[0, 0] / (self.cell * z)) ** 2)
+        first = np.r_[True, np.diff(bins) > 0]
+        group = np.cumsum(first) - 1
+        depth -= (np.r_[0, depth[:-1]][first])[group]
+        front = np.full(group[-1] + 1, np.inf)
+        reached = depth > 0.35
+        np.minimum.at(front, group[reached], z[reached])
+        near = z < front[group] + self.tolerance
+        ids = ids[near]
+        origin = -W[:3, 3] @ W[:3, :3]
+        rays = self.points[ids] - origin
+        _, _, hit = cast(self.scene, np.broadcast_to(origin, rays.shape), rays)
+        # Distances are in units of the ray to the sample itself.
+        visible = np.zeros(len(q), bool)
+        visible[ids] = ~(hit < 1 - 1 / np.linalg.norm(rays, axis=1))
+        return uv, q, visible
+
+
+def spread(W, width=4.0):
+    """Down-weight clusters of nearly identical cameras."""
+    axis = unit(np.array([-w[:3, 3] @ w[:3, :3] for w in W]))
+    angle = np.degrees(np.arccos(np.clip(axis @ axis.T, -1, 1)))
+    weight = 1 / np.exp(-((angle / width) ** 2)).sum(1)
+    return weight / weight.mean()
+
+
+def pick(image, uv):
+    """Bilinear lookup at pixel-centre coordinates inside the frame."""
+    p = np.maximum(uv - 0.5, 0)
+    u, v = p.astype(int).T
+    u = np.minimum(u, image.shape[1] - 2)
+    v = np.minimum(v, image.shape[0] - 2)
+    a, b = (p[:, 0] - u), (p[:, 1] - v)
+    if image.ndim == 3:
+        a, b = a[:, None], b[:, None]
+    top = image[v, u] * (1 - a) + image[v, u + 1] * a
+    low = image[v + 1, u] * (1 - a) + image[v + 1, u + 1] * a
+    return top * (1 - b) + low * b
+
+
+def attached(points, reach):
+    """Exclude brows, lashes and floating specks, which are not joined to the hair."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    cells, inverse = np.unique(
+        np.floor(points / reach).astype(int), axis=0, return_inverse=True
+    )
+    pairs = cKDTree(cells).query_pairs(1.5, output_type="ndarray")
+    graph = coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(cells), len(cells)))
+    group = connected_components(graph, directed=False)[1][inverse.ravel()]
+    return np.bincount(group)[group] > 0.02 * len(points)
+
+
+def measure(capture, mesh, splats, ids, scale=1.0, workers=12):
+    """Return strand axes, outward normals and confidence at visible hair points."""
+    ids = list(ids)
+    x = np.asarray(splats["x"], "f4")
+    sight = Sight(mesh, splats, 3.0 * scale)
+    weights = spread(capture.W[ids])
+
+    def view(item):
+        i, share = item
+        W, K = capture.W[i], capture.K[i]
+        _, hair, _ = capture.observation(i)
+        axis, contrast = tangents(capture.frames[i], hair)
+        uv, q, seen = sight(W, K, hair.shape)
+        rows = np.flatnonzero(seen)
+        uv = uv[rows]
+        e = pick(axis, uv)
+        strength = np.linalg.norm(e, axis=1)
+        angle = 0.5 * np.arctan2(e[:, 1], e[:, 0])
+        inverse = np.linalg.inv(K).T
+        a = np.column_stack([uv, np.ones(len(uv))]) @ inverse
+        b = np.column_stack([np.cos(angle), np.sin(angle), np.zeros(len(uv))])
+        plane = unit(np.cross(a, b @ inverse)) @ W[:3, :3]
+        w = share * pick(contrast, uv) * strength
+        return rows, plane, w, share * pick(hair, uv), share, unit(-q[rows]) @ W[:3, :3]
+
+    n = len(x)
+    tensor = np.zeros((n, 6))
+    votes, matte, seen = np.zeros((3, n))
+    normal = np.zeros((n, 3))
+    pairs = list(zip(*np.triu_indices(3), strict=True))
+    with ThreadPoolExecutor(workers) as pool:
+        for rows, plane, w, hair, share, toward in pool.map(
+            view, zip(ids, weights, strict=True)
+        ):
+            for c, (j, k) in enumerate(pairs):
+                tensor[rows, c] += w * plane[:, j] * plane[:, k]
+            votes[rows] += w
+            matte[rows] += hair
+            seen[rows] += share
+            normal[rows] += share * toward
+    keep = (seen > 0.02 * weights.sum()) & (matte > 0.5 * seen) & (votes > 0)
+    keep[keep] = attached(x[keep], 4 * scale)
+    if keep.sum() < 64:
+        raise ValueError("Too few hair points are visible in the training views")
+    x, normal, votes = x[keep], unit(normal[keep]), votes[keep]
+    tensor = tensor[keep] / votes[:, None]
+    # Neighbours a few millimetres away on the same layer share the direction.
+    reach = 2.6 * scale
+    distance, near = cKDTree(x).query(x, k=min(32, len(x)), workers=workers)
+    share = np.exp(-((distance / reach) ** 2)) * np.minimum(
+        votes[near] / np.median(votes), 3
+    )
+    share /= share.sum(1, keepdims=True)
+    tensor = np.einsum("nk,nkc->nc", share, tensor[near])
+    full = np.empty((len(x), 3, 3))
+    for c, (j, k) in enumerate(pairs):
+        full[:, j, k] = full[:, k, j] = tensor[:, c]
+    values, axes = np.linalg.eigh(full)
+    # One small eigenvalue: planes meet along a line. Two: seen from one side only.
+    confidence = (values[:, 1] - values[:, 0]) / np.maximum(values.sum(1), 1e-9)
+    return {
+        "x": x,
+        "direction": axes[:, :, 0].astype("f4"),
+        "normal": normal.astype("f4"),
+        "confidence": confidence.clip(0, 1).astype("f4"),
+        "index": np.flatnonzero(keep),
+    }
+
+
+def disagreement(capture, mesh, splats, field, ids, scale=1.0, workers=12):
+    """Mean angle in degrees between projected axes and image tangents, per view."""
+    sight = Sight(mesh, splats, 3.0 * scale)
+    index = field["index"]
+
+    def view(i):
+        W, K = capture.W[i], capture.K[i]
+        _, hair, _ = capture.observation(i)
+        axis, contrast = tangents(capture.frames[i], hair)
+        uv, q, seen = sight(W, K, hair.shape)
+        uv, q, seen = uv[index], q[index], seen[index]
+        ahead = (q[seen] + field["direction"][seen] @ W[:3, :3].T) @ K.T
+        step = ahead[:, :2] / ahead[:, 2:] - uv[seen]
+        e = pick(axis, uv[seen])
+        w = pick(contrast, uv[seen]) * np.linalg.norm(e, axis=1)
+        # Directions along the line of sight have no meaningful image angle.
+        w = w * (np.linalg.norm(step, axis=1) > 0.35 * K[0, 0] / q[seen, 2])
+        turn = 2 * np.arctan2(step[:, 1], step[:, 0]) - np.arctan2(e[:, 1], e[:, 0])
+        off = abs(np.angle(np.exp(1j * turn))) / 2
+        return float(np.degrees((off * w).sum() / max(w.sum(), 1e-9)))
+
+    with ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(view, ids))

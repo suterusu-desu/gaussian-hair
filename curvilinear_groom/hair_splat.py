@@ -149,12 +149,11 @@ def render(
 
     curves [B,S,3], sigma [B] and center points share actor units. strength
     [B] gives reference optical depth at the axis of a broadside long edge.
-    The screen prefilter has variance 0.3 px². For the compact profile this
-    is a second-moment approximation with support radius sqrt(12)*sigma.
+    The screen prefilter has variance 0.1 px² for a Gaussian and 0.3 px² for
+    the compact profile, whose support radius sqrt(12)*sigma matches moments.
     Depth is sampled on the projected centerline per hit, not integrated
     through the kernel. Use "midpoint" only to reproduce older guide fits.
     """
-    h, w = image_size
     camera = curves @ W[:3, :3].T + W[:3, 3]
     if not (
         (sigma > 0).all()
@@ -163,23 +162,57 @@ def render(
     ):
         raise ValueError("Invalid fiber width or strength")
     uv, cov = projected_nodes(camera, K, image_size, sigma, projection)
-    a, b = uv[:, :-1].reshape(-1, 2), uv[:, 1:].reshape(-1, 2)
-    za = camera[:, :-1, 2].flatten()
-    zb = camera[:, 1:, 2].flatten()
-    z = 0.5 * (zb + za)
-    lengths = torch.linalg.vector_norm(curves.diff(dim=1), dim=-1).flatten()
     owner = torch.arange(len(curves), device=curves.device).repeat_interleave(
         curves.shape[1] - 1
     )
+    return rasterize(
+        (uv[:, :-1].reshape(-1, 2), uv[:, 1:].reshape(-1, 2)),
+        (camera[:, :-1, 2].flatten(), camera[:, 1:, 2].flatten()),
+        None if cov is None else 0.5 * (cov[:, :-1] + cov[:, 1:]).reshape(-1, 2, 2),
+        torch.linalg.vector_norm(curves.diff(dim=1), dim=-1).flatten(),
+        K,
+        image_size,
+        sigma[owner],
+        strength[owner],
+        gray[owner],
+        kernel,
+        zbuffer,
+        depth_mode=depth_mode,
+    )
+
+
+def rasterize(
+    ends,
+    depths,
+    footprint,
+    lengths,
+    K,
+    image_size,
+    sigma,
+    strength,
+    gray,
+    kernel="gaussian",
+    zbuffer=None,
+    *,
+    depth_mode="perspective",
+    softening=1e-9,
+):
+    """Composite independent projected segments with per-segment attributes.
+
+    `softening` in px² fades the direction of segments too short to have one.
+    """
+    h, w = image_size
+    a, b = ends
+    za, zb = depths
+    z = 0.5 * (zb + za)
     scale = torch.sqrt(K[0, 0] * K[1, 1]) / z
-    s = scale * sigma[owner]
-    if cov is not None:
+    s = scale * sigma
+    dx, dy = (b - a).unbind(1)
+    if footprint is not None:
         # Use the projected variance transverse to each segment. A point
         # viewed end-on uses the mean eigenvalue, without a singular tangent.
-        dx, dy = (b - a).unbind(1)
         normal = torch.stack((-dy, dx), 1)
         n2 = normal.square().sum(1)
-        footprint = 0.5 * (cov[:, :-1] + cov[:, 1:]).reshape(-1, 2, 2)
         transverse = torch.einsum("ni,nij,nj->n", normal, footprint, normal)
         isotropic = footprint.diagonal(dim1=1, dim2=2).mean(1)
         s = (
@@ -187,7 +220,7 @@ def render(
             .clamp_min(1e-12)
             .sqrt()
         )
-    filtered2 = s.square() + 0.3
+    filtered2 = s.square() + (0.3 if kernel == "beta" else 0.1)
     radius = filtered2.sqrt()
     norm = math.sqrt(2 * math.pi)
     cutoff = 6 * radius
@@ -195,7 +228,7 @@ def render(
         radius = radius * math.sqrt(12)
         cutoff = radius
         norm = math.sqrt(12) * 256 / 315
-    mass = strength[owner] * lengths * scale * s / (norm * filtered2)
+    mass = strength * lengths * scale * s / (norm * filtered2)
     edge, px, pixel = _footprint(a, b, cutoff, h, w)
     depth = _hit_depth(pixel, edge, a, b, za, zb, z, depth_mode)
     if zbuffer is not None:
@@ -203,12 +236,11 @@ def render(
         depth = depth[visible]
         edge, px, pixel = edge[visible], px[visible], pixel[visible]
     tau = convolution(pixel, a[edge], b[edge], radius[edge], kernel) * mass[edge]
-    dx, dy = (b - a).unbind(1)
-    denominator = (dx.square() + dy.square()).clamp_min(1e-9)
+    denominator = (dx.square() + dy.square() + softening).clamp_min(1e-9)
     features = torch.stack(
         (
             torch.ones_like(z),
-            gray[owner],
+            gray,
             (dx.square() - dy.square()) / denominator,
             2 * dx * dy / denominator,
         ),

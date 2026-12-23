@@ -237,7 +237,7 @@ class Volume:
         )
 
     @classmethod
-    def build(cls, capture, splats, ids, step=2.0):
+    def build(cls, capture, splats, ids, step=2.0, flow=None):
         """Gaussian mass by 3D cubature, gated by robust photographic support.
 
         Points at +/-sqrt(3)*sigma on eigenaxes preserve mean and covariance
@@ -281,11 +281,17 @@ class Volume:
                 inside = ((ijk >= 0) & (ijk < shape)).all(1)
                 np.add.at(density, tuple(ijk[inside].T), mass[inside] / (6 * step**2))
         density = gaussian_filter(density, 2.2 / step)
-        # Local consensus of major axes. Weight by elongation and optical
-        # mass, never by the arbitrary sign of an eigenvector.
-        major = axes[:, :, 2]
-        w = mass * (eig[:, 2] - eig[:, 1]) / np.maximum(eig[:, 2], 1e-9)
-        centers = tuple(np.rint((x - origin) / step).astype(int).T)
+        # Local consensus of strand axes, never by the arbitrary sign of an axis.
+        # Directions measured in the photographs replace covariance axes, which
+        # describe packing. Without them weight by elongation and optical mass.
+        if flow is None:
+            major = axes[:, :, 2]
+            w = mass * (eig[:, 2] - eig[:, 1]) / np.maximum(eig[:, 2], 1e-9)
+            sites = x
+        else:
+            sites, major = flow["x"], flow["direction"]
+            w = np.asarray(flow["confidence"], "f4") * mass.mean()
+        centers = tuple(np.rint((sites - origin) / step).astype(int).T)
         tensor = np.zeros((6, *shape), "f4")
         for channel, (a, b) in zip(tensor, zip(*np.triu_indices(3)), strict=True):
             np.add.at(channel, centers, w * major[:, a] * major[:, b])

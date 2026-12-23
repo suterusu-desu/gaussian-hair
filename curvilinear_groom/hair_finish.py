@@ -105,9 +105,15 @@ def style(scalp, archive, rng, sections=False, occupied=None):
         outward = np.stack([np.sign(center), -0.85 * fringe, 0.18 * fringe], 1)
         outward = unit(outward - normal * (outward * normal).sum(1, keepdims=True))
         mix = np.maximum(0.48 * band, 0.85 * fringe)[:, None]
+        measured = getattr(scalp, "measured", False)
+        if measured:
+            # Traced guides already leave the part the way the hair does.
+            mix = 0.2 * mix
         tangent = unit((1 - mix) * tangent + mix * outward)
         softness = np.maximum(softness, fringe)
-        departure = unit(tangent + normal * rng.uniform(0.11, 0.28, (n, 1)))
+        # 20 to 35 degrees off the skin where the height above it was measured.
+        lift = (0.36, 0.70) if measured else (0.11, 0.28)
+        departure = unit(tangent + normal * rng.uniform(*lift, (n, 1)))
     else:
         departure = unit(tangent + normal * rng.uniform(0.28, 0.7, (n, 1)))
     target = p[:, 8]

@@ -78,7 +78,7 @@ def propose(job, recipe, folder, source=None):
     labels[protected] = -2
     stereo_count = len(stats["stereo"])
     print("Stereo candidates", sum(a["selected"] for a in stats["stereo"]), flush=True)
-    fit = np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz")["curves"]
+    fit = np.load(job.fitted())["curves"]
     for j, (guide, lo, hi, count, width) in enumerate(recipe.get("arcs", [])):
         if not (
             0 <= guide < len(fit) and 0 <= lo < hi <= 1 and count > 0 and width > 0
@@ -125,17 +125,20 @@ def refine(job, path=None, *, inline=False):
             "Preserve the exported groom and refine in a fresh directory"
         )
     _, s = job.surface()
-    fit = np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz")["curves"]
+    fit = np.load(job.fitted())["curves"]
     if automatic:
         with np.load(source) as data:
             plan = derive(s, fit, job.views(12), len(data["host"]))
+        if s.measured:
+            # The traced locks fix the height over the part and the hidden layers.
+            plan["dress_part"].pop("arch_mm")
         path = folder / "plan.json"
         path.write_text(json.dumps(plan, indent=2))
     recipe = settings(job, path)
     stamp = hashlib.sha256()
     for f in (
         source,
-        job.root / f"fit-{job.meta.get('steps', 100)}.npz",
+        job.fitted(),
         Path(path),
     ):
         with f.open("rb") as stream:
@@ -188,7 +191,7 @@ def refine(job, path=None, *, inline=False):
     if "forward_wave" in recipe:
         from .drape import forward_wave
 
-        with np.load(job.root / f"fit-{job.meta.get('steps', 100)}.npz") as fitted:
+        with np.load(job.fitted()) as fitted:
             report = forward_wave(
                 s, job._probe(), data, fitted["curves"], **recipe["forward_wave"]
             )
@@ -206,7 +209,7 @@ def refine(job, path=None, *, inline=False):
         candidate = p.copy()
         from .production import spread_curtain
 
-        changed = round_ends(s, candidate, fit)
+        changed = 0 if s.measured else round_ends(s, candidate, fit)
         curtain = spread_curtain(s, candidate) if changed else 0
         _, bad = strand_shape(candidate)
         p[~bad] = candidate[~bad]
