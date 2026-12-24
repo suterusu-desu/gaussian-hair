@@ -38,8 +38,8 @@ For a capture that already has a Gaussian archive, install the `rods` extra,
 set `"rods": {}` in the capture and run
 `curvilinear-groom run capture.json --device cuda`. This builds measured
 routes, reflectance anchors, optical depth, elastic rods, a signed
-crest and valley fit, packed bundles
-and the checked groom from the supplied data. See [optical rods](docs/RODS.md)
+crest and valley fit, packed bundles, a joint three-path material and lighting
+fit, and the checked groom from the supplied data. See [optical rods](docs/RODS.md)
 for the inputs, optional physical seed and equivalent Python and MCP calls.
 
 ## Reproduce the copper bob
@@ -89,6 +89,7 @@ Omit the device flag for CPU. The run command reuses a supplied field or a local
 - **Growth and finish.** Measured flow, the host surface and support volume guide root departure, shoulder placement, and the rear envelope. Spacing relaxes crowded samples while preserving the seated edge. `settling` can adjust `margin_mm`, `spacing_mm`, `threshold` and `max_move_mm`. Distance-based taper preserves mass through long bends. The part fades into the whorl.
 - **Refinement.** Finish includes Hungarian crossing exchange, frontal tangent variation and training-only optical screening of measured arcs and rear infill. Measured roots use staggered seats, a paired trajectory exchange and field-aligned dimensional arches. Fresh seats get new UV and tile bindings. The covariance fallback keeps its normal-height target and terminal support correction. The finished archive is groom.npz. Inspect check.json, growth/clearance.json and the production directory for the generated plan, screening decisions, dressing and drape reports. Clearance includes all shaft edges and an unseated radius test against excluded triangles at the root. This is a static host check. Spacing does not guarantee pairwise hair separation.
 - **Body.** When the photographs show only a head, set `mesh` to the head and neck and `body` to the whole bust. The bust must start with the same triangles. Hair grows against what was photographed, then the drape stage lays it over the shoulders and rechecks clearance. The photographed version stays in undraped.npz. For sufficiently long rear locks an interior Laplace field guides a bounded depth redistribution. body.json records which proposals cleared the host. Clear pixels where the missing body would stand hide the hair behind it and are not counted against that hair.
+- **Rod optics.** The measured rod solver estimates eumelanin, pheomelanin and roughness over scalp position and strand length. Use `hair_blender.archive_material(archive)` to load the physical material in Cycles. The studio SH estimate stays in the fit receipt.
 - **Pigment.** With normalized splat `rgb` (N,3) the relative preset estimates a diffuse palette. Clump-smoothed local chromaticity modulates the root, shaft and tip. Luminance is constrained to increase or stay level. An explicit `color_mode` of `flat` retains the configured palette. Blender reads curve attributes with `reviewed_material(gradient=True, tips=True)` for the three-anchor ramp. Older consumers retain the shaft color. Apply `boundary_fade` before the per-corner scalp mask to soften excluded edges.
 
 Upright hanging hair is the best-supported case. Horizontal styles, braids, severe occlusion and isotropic fields can require extra traces. Align the collision host and supply its binary masks before running.

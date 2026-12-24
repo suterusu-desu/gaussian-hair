@@ -109,7 +109,12 @@ to one and compare runs with the same device and software versions.
    opacity and depress unsupported arches over their full span. This
    shape-from-contrast cue is
    approximate in regions with strong specular highlights.
-6. Allocate up to 20 physical fibers per rod, including separately
+6. Check the apparent width of the upper slope against frontal training
+   photographs when they have a uniform background. Before growing the
+   final fibers, compare projected strip transmittance with observed edge
+   contrast. Use a bounded, smooth lateral correction on high glancing
+   arcs only. Protect the center, seated ends and lower curtains.
+7. Allocate up to 20 physical fibers per rod, including separately
    released single wisps. After failed singleton trials a full bundle can
    try another wisp. A qualified wisp occupies one of the same slots. Pigment diversity comes from bounded per-fiber
    gain and the fitted bundle value. Seed reflectance sets the palette.
@@ -126,6 +131,47 @@ to one and compare runs with the same device and software versions.
    Filter the actual sampled curves for closed tips, single-edge turns
    below 15 degrees and radius-aware contact. A seated first segment may
    contact its permitted follicle. Excluded triangles get no exception.
+
+8. Integrate projected fiber area per voxel and axis on the qualified
+   geometry. Six escape probabilities give an effective optical depth.
+   Invert one order-two log-radiance environment jointly with a trilinear
+   scalp-disk and normalized-arc field of two pigment concentrations and
+   cuticle roughness. Every camera uses the same material and environment.
+   The CUDA tile backend evaluates surface reflection, forward transmission
+   and internally reflected transmission before binning. Those rays use
+   different cone spreads and half-angle shifts. Ordered transmittance
+   composites their sum and a local two-stream return. Analytic adjoints
+   flow through the light, optical depths, directions and absorption to
+   the shared field. The tensor implementation is the numerical reference.
+
+## Intrinsic material
+
+The inverse problem is underdetermined. Median diffuse reflectances set the
+scale and relative broadband extinction prior. The solver regularizes its
+spatial changes and limits chromatic differences in the environment. The
+result represents effective pigment in the capture's RGB bands. Absolute
+chemical concentrations and a unique lighting solution cannot be inferred.
+The three cones, six propagation directions and local return approximate
+lighting during optimization. Cycles traces the final fibers independently.
+
+The optional JSON object `rods.optics` accepts `resolution` (4–64 sites per
+disk dimension, default 20), `knots` (3–32 along the strand, default 9),
+`steps` and `random_seed`. Production defaults to 192 updates or one full
+epoch, whichever is larger. The pipeline writes `rods/optics.npz` with the
+lattice in (arc, v, u, channel) order, center, two absorption spectra,
+prior, per-camera visit counts, optimization loss and 9 × 3 lighting fit.
+Only the intrinsic quantities follow the fibers into `groom.npz`.
+
+- `eumelanin`, `pheomelanin`, `roughness` are N × S half-precision arrays,
+  one value per physical station in root-to-tip order.
+- `absorbers` is the common 2 × 3 RGB optical-density basis repeated N
+  times so any curve subset is self-contained. Multiply E and P by its
+  respective rows and add before Beer attenuation.
+- Use `hair_blender.archive_material(archive)` with `add_curves`. The
+  material links these scalar station attributes to Chiang absorption
+  and longitudinal roughness, IOR 1.55. Legacy RGB anchors are still
+  exported for readers without a physical shader. No probe radiance,
+  visibility or scalp color is needed to shade an inverted groom.
 
 ## Receipts and limitations
 

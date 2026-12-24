@@ -198,10 +198,12 @@ def rasterize(
     softening=1e-9,
     mip_variance=None,
     backend="auto",
+    appearance=None,
 ):
     """Composite independent projected segments with per-segment attributes.
 
     `softening` in px² fades the direction of segments too short to have one.
+    A FiberLight appearance supplies linear segment radiance in place of gray.
     """
     h, w = image_size
     a, b = ends
@@ -239,7 +241,7 @@ def rasterize(
     features = torch.cat(
         (
             torch.ones_like(z[:, None]),
-            gray.reshape(len(z), -1),
+            z[:, None] if appearance is not None else gray.reshape(len(z), -1),
             ((dx.square() - dy.square()) / denominator)[:, None],
             (2 * dx * dy / denominator)[:, None],
         ),
@@ -256,8 +258,15 @@ def rasterize(
         if depth_mode != "midpoint":
             raise ValueError("Tiles require midpoint ordering")
         return render_tiles(
-            a, b, z, radius, mass, features, image_size, zbuffer, kernel
+            a, b, z, radius, mass, features, image_size, zbuffer, kernel, appearance
         )
+    if appearance is not None:
+        from .fiber_light import radiance
+
+        rgb = radiance(appearance, native=False)
+        if rgb.shape != (len(a), 3) or rgb.dtype != a.dtype or rgb.device != a.device:
+            raise ValueError("Expected matching segment appearance")
+        features = torch.cat((features[:, :1], rgb, features[:, -2:]), dim=1)
     edge, px, pixel = _footprint(a, b, cutoff, h, w)
     depth = _hit_depth(pixel, edge, a, b, za, zb, z, depth_mode)
     if zbuffer is not None:

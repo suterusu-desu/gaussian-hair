@@ -201,3 +201,111 @@ API int paint(cudaStream_t stream,int w,int h,int nb,int beta,Fiber* data,float*
     else{if(beta){CALL(true,false);}else{CALL(false,false);}}
     return cudaGetLastError();
 }
+
+// Evaluate the three cuticle cones once per segment and view. The same
+// radiance is used by every tile touched by that segment, including its
+// partial pixels. Gradients arrive after reducing all those fragments.
+template<bool Back>
+__global__ void cuticle(int n, const float* t, const float* v, const float* m,
+    const float* sh, float* color, const float* grad, float* dm, float* dsh,
+    float* dt, float* dv) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n) return;
+    t+=3*i; v+=3*i; m+=5*i;
+    constexpr float eta=1.55f, f0=(eta-1)*(eta-1)/((eta+1)*(eta+1));
+    const float raw=t[0]*v[0]+t[1]*v[1]+t[2]*v[2];
+    const float s=fmaxf(-1.f,fminf(raw,1.f)), c=sqrtf(fmaxf(1e-6f,1.000001f-s*s));
+    const float d=2.f*rsqrtf(1.f-s*s/(eta*eta));
+    const float f=f0+(1-f0)*fourth(1-c)*(1-c), h=(1-f)*(1-f);
+    const float direct=expf(-.49f*m[4]), through=expf(-.88f*m[4]);
+    float a[3],rho[3],ext[3],sky[3],multi[3],b[3];
+    float light[3][3],rgb[3]={},gm[5]={},gt[3]={},gb[3]={},gs=0;
+    #pragma unroll
+    for(int k=0;k<3;k++){
+        b[k]=(v[k]-s*t[k])/c;
+        ext[k]=m[k];
+        a[k]=expf(-d*ext[k]);
+        rho[k]=f+h*a[k]*(1+f*a[k]);
+        sky[k]=expf(fminf(7.f,fmaxf(-11.f,sh[k])));
+        multi[k]=sky[k]*.46f*rho[k]*rho[k]/(1-.48f*rho[k]);
+        rgb[k]=(1-direct)*multi[k];
+        if(Back){
+            dsh[27*i+k]=(sh[k]>=-11.f && sh[k]<=7.f)?grad[3*i+k]*rgb[k]:0.f;
+            #pragma unroll
+            for(int l=1;l<9;l++) dsh[27*i+3*l+k]=0;
+        }
+    }
+    #pragma unroll
+    for(int j=0;j<3;j++){
+        const float angle=(j==0?-12.f:(j==1?6.f:24.f))*(CUDART_PI_F/180.f);
+        const float az=j==1?-1.f:1.f, sn=sinf(angle), cs=cosf(angle);
+        const float spread=j==0?1.f:(j==1?.38f:2.4f);
+        const float r=expf(-(j==0?.09f:(j==1?.025f:.07f))-spread*m[3]*m[3]), r3=r*r*r;
+        const float u=c*sn-s*cs, w=az*(c*cs+s*sn);
+        const float x=u*t[0]+w*b[0],y=u*t[1]+w*b[1],z=u*t[2]+w*b[2];
+        const float q[]={1.f,r*x,r*y,r*z,r3*x*y,r3*y*z,r3*z*x,r3*(x*x-y*y),r3*(3*z*z-1)};
+        float g[9]={};
+        #pragma unroll
+        for(int k=0;k<3;k++){
+            float first=0,second=0;
+            #pragma unroll
+            for(int l=1;l<4;l++) first+=sh[3*l+k]*q[l];
+            #pragma unroll
+            for(int l=4;l<9;l++) second+=sh[3*l+k]*q[l];
+            const float logval=sh[k]+first+second;
+            light[j][k]=expf(fminf(7.f,fmaxf(-11.f,logval)));
+            const float energy=j==0?direct*f:(j==1?through*h*a[k]:direct*h*f*a[k]*a[k]);
+            const float term=light[j][k]*energy;
+            rgb[k]+=term;
+            if(Back && logval>=-11.f && logval<=7.f){
+                const float coeff=grad[3*i+k]*term;
+                gm[3]-=coeff*2*spread*m[3]*(first+3*second);
+                #pragma unroll
+                for(int l=0;l<9;l++){
+                    dsh[27*i+3*l+k]+=coeff*q[l];
+                    g[l]+=coeff*sh[3*l+k];
+                }
+            }
+        }
+        if(Back){
+            const float ray[]={r*g[1]+r3*(g[4]*y+g[6]*z+2*x*g[7]),
+                              r*g[2]+r3*(g[4]*x+g[5]*z-2*y*g[7]),
+                              r*g[3]+r3*(g[5]*y+g[6]*x+6*z*g[8])};
+            #pragma unroll
+            for(int k=0;k<3;k++){
+                gt[k]+=ray[k]*u;
+                gb[k]+=ray[k]*w;
+                gs+=ray[k]*((-s/c*sn-cs)*t[k]+az*(sn-s/c*cs)*b[k]);
+            }
+        }
+    }
+    #pragma unroll
+    for(int k=0;k<3;k++){
+        if(!Back){color[3*i+k]=rgb[k];continue;}
+        const float fwd=grad[3*i+k], A=a[k], rr=rho[k], den=1-.48f*rr;
+        const float gr=sky[k]*(1-direct)*.46f*(2*rr-.48f*rr*rr)/(den*den);
+        const float R=direct*light[0][k], TT=through*light[1][k], TRT=direct*light[2][k];
+        const float ga=h*(TT+2*TRT*f*A+gr*(1+2*f*A));
+        const float gf=R-2*(1-f)*A*(TT+TRT*f*A)+TRT*h*A*A+gr*(1-2*(1-f)*A*(1+f*A)+h*A*A);
+        gm[k]=-fwd*ga*d*A;
+        gm[4]+=fwd*(.49f*(direct*multi[k]-R*f-TRT*h*f*A*A)-.88f*TT*h*A);
+        gs+=fwd*(gf*5*(1-f0)*fourth(1-c)*s/c-ga*A*ext[k]*d*s/(eta*eta-s*s));
+        gs+=gb[k]*(-t[k]/c+b[k]*s/(c*c));
+    }
+    if(Back){
+        if(raw>1 || raw< -1) gs=0;
+        #pragma unroll
+        for(int k=0;k<3;k++){
+            dt[3*i+k]=gt[k]-s/c*gb[k]+gs*v[k];
+            dv[3*i+k]=gb[k]/c+gs*t[k];
+        }
+        #pragma unroll
+        for(int k=0;k<5;k++) dm[5*i+k]=gm[k];
+    }
+}
+API int fiber_shader(cudaStream_t stream,int n,float* t,float* v,float* m,float* sh,
+                     float* color,float* grad,float* dm,float* dsh,float* dt,float* dv){
+    if(grad) cuticle<true><<<(n+127)/128,128,0,stream>>>(n,t,v,m,sh,color,grad,dm,dsh,dt,dv);
+    else cuticle<false><<<(n+127)/128,128,0,stream>>>(n,t,v,m,sh,color,grad,dm,dsh,dt,dv);
+    return cudaGetLastError();
+}

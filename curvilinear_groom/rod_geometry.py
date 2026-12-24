@@ -397,3 +397,71 @@ def packed_envelope(points, views, chart, *, copies=16, field=None):
     return points - (gaussian_filter1d(shift, 5.0, axis=1) * weight)[..., None] * unit(
         points - chart.center
     )
+
+
+def crown_contrast(points, chart, views, *, copies):
+    """Refine sloped cap width using optical area and the observed backdrop.
+
+    On a dark root sheet the half-opacity edge can outrun the matte.
+    Use only level, front-facing training cameras with an identifiable
+    background. Compare strip widths relative to scalp radius. Keep the
+    apex and all seated points fixed and limit motion to a thin surface.
+    """
+    from .visibility import coverage
+
+    cameras = [v for v in views if v["W"][2, 2] > 0.92 and abs(v["W"][2, 1]) < 0.16]
+    if len(cameras) < 3:
+        return points
+    scale = float(np.median(chart.stats[:, 0]))
+    radius = np.full(points.shape[:2], 0.032 * copies, dtype="f")
+    bias = []
+    for j in np.linspace(0, len(cameras) - 1, min(12, len(cameras)), dtype=int):
+        v = cameras[j]
+        w, k, rgb = v["W"], v["K"], v["rgb"]
+        sample = rgb[: max(1, len(rgb) // 16) : 2, ::3].astype("f")
+        bg = np.median(sample, axis=(0, 1))
+        if np.percentile(abs(sample - bg), 90) > 12:
+            continue
+        center = w[:3, :3] @ chart.center + w[:3, 3]
+        if center[2] <= 0:
+            continue
+        px = k[0, 0] / center[2]
+        sigma = float(np.clip(1.8 * px, 0.8, 4))
+        image = abs(rgb.astype("f") - bg).max(2)
+        target = cv2.GaussianBlur(image, (0, 0), sigma) > 36
+        pred = coverage(points, radius, w, k, v["depth"], False, (0.0, 0.0))
+        mask = cv2.GaussianBlur(1 - np.exp(-pred), (0, 0), sigma) > 0.46
+
+        def extent(binary):
+            return np.where(
+                binary.any(1),
+                binary.shape[1] - binary[:, ::-1].argmax(1) - binary.argmax(1),
+                0,
+            )
+
+        actual = extent(target)
+        projected = extent(mask)
+        y = (k @ center)[1] / center[2]
+        ok = (
+            (np.arange(len(image)) < y - 0.72 * px * scale)
+            & (actual > 0.76 * px * scale)
+            & (actual < 1.37 * px * scale)
+            & (projected > 0)
+        )
+        if ok.sum() >= 4:
+            bias.append(float(np.median((projected - actual)[ok] / px)))
+    if len(bias) < 3 or np.median(bias) <= 0:
+        return points
+    rel = points - chart.center
+    normal = unit(rel)
+    lift = np.linalg.norm(rel, axis=2) - chart.sample(points)[:, :, 0]
+    band = ease((-normal[:, :, 1] - 0.765) / 0.106) * ease(
+        (abs(normal[:, :, 0]) - 0.12) / 0.18
+    )
+    band *= ease((lift - 5) / 9)
+    limit = min(0.019 * scale, 0.25 * np.median(bias))
+    amount = gaussian_filter1d(np.sign(normal[:, :, 0]) * band, 1.9, axis=1)
+    arc = np.c_[np.zeros(len(points)), distances(points).cumsum(1)]
+    out = points.copy()
+    out[:, :, 0] -= limit * amount * ease(arc / 22)
+    return out

@@ -2,6 +2,16 @@
 
 import numpy as np
 
+if __package__:
+    from .pigment import ETA, EU, PHEO, absorption_basis, has_optics, station_attributes
+else:
+    # Blender can execute this file directly with --python.
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from pigment import ETA, EU, PHEO, absorption_basis, has_optics, station_attributes
+
 
 def add_curves(path, matrix=None, material=None):
     """Import one strand archive, optionally baking an actor-to-world similarity."""
@@ -49,6 +59,9 @@ def add_curves(path, matrix=None, material=None):
     # Persist the actual binding alongside the editable geometry. Guide
     # identity and triangle numbers must survive reopening without Python.
     with np.load(path, allow_pickle=False) as data:
+        for key, values in station_attributes(data):
+            attr = hair.attributes.new(key, "FLOAT", "POINT")
+            attr.data.foreach_set("value", values)
         if "tip_colors" in data:
             tips = data["tip_colors"]
             if tips.shape != colors.shape or not np.isfinite(tips).all():
@@ -81,6 +94,7 @@ def add_curves(path, matrix=None, material=None):
             ("root_uv", "FLOAT2", 2, "vector"),
             ("udim", "INT", 1, "value"),
             ("parent", "INT", 1, "value"),
+            ("macro", "INT", 1, "value"),
             ("fiber_index", "INT", 1, "value"),
         ):
             if name not in data:
@@ -234,8 +248,37 @@ def configure_cycles(scene):
     scene.cycles.transparent_max_bounces = 12
 
 
-def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
-    """Vary pigment only. matched_lobes is retained for older callers."""
+def _station_shader(tree, shader, basis):
+    """Rebuild Beer extinction in the renderer. No SH or capture exposure."""
+
+    def attribute(name):
+        node = tree.nodes.new("ShaderNodeAttribute")
+        node.attribute_name = name
+        return node.outputs["Fac"]
+
+    def optical_term(key, weights):
+        scale = tree.nodes.new("ShaderNodeVectorMath")
+        scale.operation = "SCALE"
+        scale.inputs[0].default_value = weights
+        tree.links.new(attribute(key), scale.inputs["Scale"])
+        return scale.outputs[0]
+
+    if basis is None:
+        basis = EU, PHEO
+    shader.parametrization = "ABSORPTION"
+    extinction = tree.nodes.new("ShaderNodeVectorMath")
+    extinction.operation = "ADD"
+    tree.links.new(optical_term("eumelanin", basis[0]), extinction.inputs[0])
+    tree.links.new(optical_term("pheomelanin", basis[1]), extinction.inputs[1])
+    tree.links.new(extinction.outputs[0], shader.inputs["Absorption Coefficient"])
+    tree.links.new(attribute("roughness"), shader.inputs["Roughness"])
+    shader.inputs["Random Roughness"].default_value = 0
+
+
+def reviewed_material(
+    gradient=False, tips=False, *, matched_lobes=False, physical=False, basis=None
+):
+    """Use intrinsic optics when supplied. Keep RGB archives readable."""
     import bpy
 
     material = bpy.data.materials.new("Fiber reflectance")
@@ -256,7 +299,10 @@ def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
     shader.inputs["Roughness"].default_value = 0.25
     shader.inputs["Radial Roughness"].default_value = 0.315
     shader.inputs["Random Roughness"].default_value = 0.19
-    shader.inputs["IOR"].default_value = 1.55
+    shader.inputs["IOR"].default_value = ETA
+    if physical:
+        _station_shader(tree, shader, basis)
+        return material
     attr = tree.nodes.new("ShaderNodeAttribute")
     attr.attribute_name = "hair_color"
     color = attr.outputs["Color"]
@@ -292,6 +338,16 @@ def reviewed_material(gradient=False, tips=False, *, matched_lobes=False):
         color = mix.outputs[0]
     tree.links.new(color, shader.inputs["Color"])
     return material
+
+
+def archive_material(archive):
+    """Choose the fully linked shader for a strand archive."""
+    return reviewed_material(
+        "root_colors" in archive,
+        "tip_colors" in archive,
+        physical=has_optics(archive),
+        basis=absorption_basis(archive),
+    )
 
 
 def dark_wave_material():
@@ -353,8 +409,27 @@ def _curves(curves, source, matrix):
                 abs(colors[:, :3] - a["root_colors"]).max(),
                 abs(fade - a["root_fade"]).max(),
             )
+        optics = []
+        for key, expected_values in station_attributes(a):
+            layer = curves.attributes[key]
+            _check(
+                layer.domain == "POINT" and len(layer.data) == len(coords),
+                "Changed material domain",
+            )
+            got = np.empty(len(coords), "f4")
+            layer.data.foreach_get("value", got)
+            _check(np.array_equal(got, expected_values), f"Changed station field {key}")
+            optics.append(key)
         bindings = []
-        for key in ("host", "bary", "root_uv", "udim", "parent", "fiber_index"):
+        for key in (
+            "host",
+            "bary",
+            "root_uv",
+            "udim",
+            "parent",
+            "macro",
+            "fiber_index",
+        ):
             if key not in a:
                 continue
             attr = curves.attributes["gnm_" + key]
@@ -377,6 +452,7 @@ def _curves(curves, source, matrix):
     return {
         "count": len(colors),
         "bindings": bindings,
+        "optics": optics,
         "points": len(coords),
         "max_mm": float(1000 * err.max()),
         "radius_error_mm": float(1000 * dr),
@@ -429,11 +505,13 @@ def export_pair(folder, *, legacy=False):
     with np.load(paths[1]) as fibers:
         gradient = "root_colors" in fibers
         tips = "tip_colors" in fibers
+        physical = has_optics(fibers)
+        basis = absorption_basis(fibers)
     configure_cycles(bpy.context.scene)
     material = (
         dark_wave_material()
-        if legacy and not gradient
-        else reviewed_material(gradient, tips)
+        if legacy and not gradient and not physical
+        else reviewed_material(gradient, tips, physical=physical, basis=basis)
     )
     for path in paths:
         obj = add_curves(path, matrix, material)

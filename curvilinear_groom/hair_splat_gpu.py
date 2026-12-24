@@ -114,6 +114,7 @@ def extension(arch):
         (lib.count_bins, 4, 2),
         (lib.sort_bins, 5, 10),
         (lib.paint, 4, 10),
+        (lib.fiber_shader, 1, 10),
     ]:
         func.argtypes = [ct.c_void_p] + [ct.c_int] * ints + [ct.c_void_p] * ptrs
         func.restype = ct.c_int
@@ -231,7 +232,68 @@ class _Tiles(torch.autograd.Function):
         return result, None, None, None, None, None
 
 
-def render_tiles(a, b, z, radius, mass, features, shape, wall, kernel):
+class _Cuticle(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, t, v, m, sh):
+        out = torch.empty_like(t)
+        ctx.save_for_backward(t, v, m, sh)
+        _launch(
+            _backend(),
+            "fiber_shader",
+            len(t),
+            t,
+            v,
+            m,
+            sh,
+            out,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        return out
+
+    @staticmethod
+    def backward(ctx, grad):
+        t, v, m, sh = ctx.saved_tensors
+        dt, dv, dm = map(torch.empty_like, (t, v, m))
+        dsh = sh.new_empty((len(t), 9, 3))
+        _launch(
+            _backend(),
+            "fiber_shader",
+            len(t),
+            t,
+            v,
+            m,
+            sh,
+            None,
+            grad.contiguous(),
+            dm,
+            dsh,
+            dt,
+            dv,
+        )
+        return dt, dv, dm, dsh.sum(dim=0)
+
+
+def shade_fibers(t, v, m, sh):
+    """Native differentiable front end of the tiled transmittance pass."""
+    if (
+        not t.is_cuda
+        or not len(t)
+        or t.shape != (len(t), 3)
+        or v.shape != t.shape
+        or m.shape != (len(t), 5)
+        or sh.shape != (9, 3)
+        or any(a.device != t.device or a.dtype != torch.float32 for a in (t, v, m, sh))
+    ):
+        raise ValueError("Invalid CUDA optical inputs")
+    with torch.cuda.device(t.device):
+        return _Cuticle.apply(*(a.contiguous() for a in (t, v, m, sh)))
+
+
+def render_tiles(a, b, z, radius, mass, features, shape, wall, kernel, appearance=None):
     h, w = shape
     n = len(a)
     if not n or h <= 0 or w <= 0 or kernel not in ("gaussian", "beta"):
@@ -252,6 +314,13 @@ def render_tiles(a, b, z, radius, mass, features, shape, wall, kernel):
         if t is not None
     ):
         raise ValueError("Expected float32 inputs on one CUDA device")
+    if appearance is not None:
+        from .fiber_light import radiance
+
+        rgb = radiance(appearance)
+        if rgb.shape != (n, 3) or rgb.dtype != a.dtype or rgb.device != a.device:
+            raise ValueError("Expected matching segment appearance")
+        features = torch.cat((features[:, :1], rgb, features[:, -2:]), dim=1)
     gray = features.shape[1] == 4
     if gray:
         features = torch.nn.functional.pad(features, (0, 2))

@@ -6,11 +6,18 @@ import numpy as np
 
 from .config import domain
 from .direct_fit import photograph
+from .fiber_fit import fit_material
 from .optical_depth import ScalpChart
 from .path_flux import Host
 from .refine import load_curves, save_curves
 from .rod_fit import optimize_rods
-from .rod_geometry import distances, envelope, packed_envelope, reduce_guides
+from .rod_geometry import (
+    crown_contrast,
+    distances,
+    envelope,
+    packed_envelope,
+    reduce_guides,
+)
 from .rod_hierarchy import fit_hierarchy
 from .rod_packing import settle_rods
 from .rod_skin import synthesize
@@ -30,6 +37,7 @@ def reconstruct(
     stations=56,
     quantile=0.88,
     hierarchy=None,
+    optics=None,
 ):
     """Recover guides and resynthesize every strand. Never read held-out photos."""
     if any(type(x) is not int for x in (count, target, batch, modes, stations)) or not (
@@ -56,6 +64,11 @@ def reconstruct(
         }
     ):
         raise ValueError("Unknown ribbon controls")
+    if optics is not None and (
+        not isinstance(optics, dict)
+        or set(optics) - {"steps", "resolution", "knots", "random_seed"}
+    ):
+        raise ValueError("Unknown optical inversion controls")
     _, scalp = job.surface()
     field = job.field()
     with np.load(source) as archive:
@@ -149,17 +162,30 @@ def reconstruct(
         batch=batch,
         **(hierarchy or {}),
     )
-    if not long:
+    if long:
+        restored = crown_contrast(settled, chart, views, copies=target / count)
+    else:
         from .ridge_relief import support_sheet
 
         restored = support_sheet(settled, chart, field)
-        hierarchy_state["change"] += restored - settled
-        settled = restored
+    hierarchy_state["change"] += restored - settled
+    settled = restored
     model["macro"] = hierarchy_state["macro"]
     np.savez(stage / "hierarchy.npz", points=settled, **hierarchy_state)
     out, stats = synthesize(
         host, scalp, chart, g, seed, model, settled, target=target, views=subset(52)
     )
+    intrinsic, lighting = fit_material(
+        out,
+        settled,
+        seed["feather"],
+        chart.center,
+        views,
+        device=job.device,
+        batch=batch,
+        **(optics or {}),
+    )
+    np.savez(stage / "optics.npz", **intrinsic)
     save_curves(stage / "groom.npz", out)
     return dict(
         manifest=job.tag,
@@ -171,5 +197,6 @@ def reconstruct(
         fit=fit,
         packing=packing,
         hierarchy=wave,
+        optics=lighting,
         **stats,
     )
