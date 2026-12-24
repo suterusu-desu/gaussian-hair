@@ -25,6 +25,26 @@ def turns(p):
     return np.degrees(np.arccos((e[:, 1:] * e[:, :-1]).sum(2).clip(-1, 1)))
 
 
+def bend_admissible(points, center, loose=None):
+    """Only released curly ends below the crown may use the larger turn.
+
+    Test both physical arc and sample fraction. A change in sampling cannot
+    move a tight hook into the root half, and a returning tip that rises
+    back into the crown is subject to the original cap again.
+    """
+    angle = turns(points)
+    ok = (angle < 14.94).all(1)
+    if loose is not None:
+        i = np.flatnonzero(~ok & loose)
+        if len(i):
+            arc = distances(points[i]).astype(float).cumsum(1)
+            end = arc[:, :-1] > 0.55 * arc[:, -1:]
+            end &= np.arange(1, points.shape[1] - 1) > 0.55 * (points.shape[1] - 1)
+            end &= points[i, 1:-1, 1] >= center[1]
+            ok[i] = (angle[i] < np.where(end, 34.9, 14.94)).all(1)
+    return ok
+
+
 def respace(p, count):
     """Uniform arc-length samples without cubic overshoot at short edges."""
     d = np.cumsum(distances(p).clip(1e-7), 1)
@@ -49,6 +69,7 @@ def smooth(x, sigma):
 
 
 def signed_mask(matte):
+    """Distance for dense carrier guides only. Soft fibers use separate photo evidence."""
     mask = (matte > 0.5).astype("u1")
 
     def dt(x):

@@ -22,6 +22,7 @@ STAGES = (
     "finish",
     "direct",
     "rods",
+    "lod",
     "drape",
     "motion",
 )
@@ -38,12 +39,21 @@ JOB = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 
 def schema(name):
     properties = {"job": {"type": "string", "pattern": JOB}}
+    required = ["job"]
     if name == "run_stage":
+        required.append("stage")
         properties["stage"] = {"type": "string", "enum": list(STAGES)}
+        properties["budgets"] = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "minItems": 1,
+            "maxItems": 16,
+            "uniqueItems": True,
+        }
     return {
         "type": "object",
         "properties": properties,
-        "required": list(properties),
+        "required": required,
         "additionalProperties": False,
     }
 
@@ -177,10 +187,12 @@ def plates(job):
 
 
 def dispatch(root, name, args, *, device="cpu"):
-    if (
-        name not in TOOLS
-        or not isinstance(args, dict)
-        or set(args) != set(schema(name)["required"])
+    if name not in TOOLS or not isinstance(args, dict):
+        raise ValueError("Invalid tool request")
+    spec = schema(name)
+    if not set(spec["required"]) <= args.keys() <= spec["properties"].keys() or (
+        "budgets" in args
+        and (args.get("stage") != "lod" or not isinstance(args["budgets"], list))
     ):
         raise ValueError("Invalid tool request")
     stage = args.get("stage")
@@ -204,6 +216,12 @@ def dispatch(root, name, args, *, device="cpu"):
         return json.loads((job.root / "check.json").read_text())
     if name == "export_groom":
         job.export()
+    elif stage == "lod":
+        return {
+            "completed": stage,
+            "manifest": job.tag,
+            "lods": job.lod(args.get("budgets")),
+        }
     elif name == "auto_seed":
         job.auto_seed()
     else:

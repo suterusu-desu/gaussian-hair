@@ -1,12 +1,17 @@
 """Orchestrate an optical-depth constrained fit from a physical seed archive."""
 
+import hashlib
+import json
+import tempfile
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
 
 from .config import domain
 from .direct_fit import photograph
 from .fiber_fit import fit_material
+from .follicle_lod import design_count, sample_distribution
 from .optical_depth import ScalpChart
 from .path_flux import Host
 from .refine import load_curves, save_curves
@@ -21,7 +26,104 @@ from .rod_geometry import (
 from .rod_hierarchy import fit_hierarchy
 from .rod_packing import settle_rods
 from .rod_skin import synthesize
+from .root_fit import fit_distribution
 from .strand_fit import Solid
+
+
+def hosts(job, scalp):
+    """One contact model for fitting, progressive sampling and replay."""
+    probe = job._probe()
+    allowed = domain(job.mesh)[1]
+    head = Host(scalp.v, scalp.t, scalp.eligible, scalp.t[~allowed], scalp.part, probe)
+    body = job.standing(scalp)
+    host = head
+    if body is not scalp:
+        ids = np.flatnonzero(allowed[: len(body.t)])
+        ok = np.zeros(len(body.t), bool)
+        ok[ids] = (scalp.v[scalp.t[ids]] == body.v[body.t[ids]]).all((1, 2))
+        host = Host(body.v, body.t, scalp.eligible, body.t[~ok], scalp.part, probe)
+    return head, host, body
+
+
+def _digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def budgets_for(count, budgets):
+    if budgets is None:
+        budgets = sorted(
+            {min(w, max(1, round(count * w / 94000))) for w in (5000, 25000)}
+        )
+    if (
+        not isinstance(budgets, (list, tuple))
+        or not budgets
+        or len(budgets) > 16
+        or any(type(b) is not int or not 1 <= b <= count for b in budgets)
+        or len(set(budgets)) != len(budgets)
+    ):
+        raise ValueError(
+            "Expected distinct positive LOD budgets within the model capacity"
+        )
+    return sorted(budgets)
+
+
+def write_lods(job, data, source_count, budgets):
+    """Only promote a prefix after a separate, full clearance pass."""
+    out = job.root / "lods"
+    out.mkdir(exist_ok=True)
+    reports = {}
+    for n in budgets:
+        if n > len(data["host"]):
+            raise ValueError("Unmaterialized LOD request")
+        subset = {k: v[:n] for k, v in data.items()}
+        counts = np.bincount(subset["parent"])
+        info = {
+            "manifest": job.tag,
+            "strands": n,
+            "source": source_count,
+            "groups": len(np.unique(subset["macro"])),
+            "bundles": int(np.sum(counts > 0)),
+            "mean_multiplicity": source_count / n,
+        }
+        folder = out / str(n)
+        with tempfile.TemporaryDirectory(dir=out) as name:
+            stage = Path(name)
+            save_curves(stage / "groom.npz", subset)
+            job.check(stage, standing=True)
+            (stage / "report.json").write_text(
+                json.dumps(info, indent=2), encoding="utf8"
+            )
+            folder.mkdir(exist_ok=True)
+            for entry in ("groom.npz", "check.json", "report.json"):
+                (stage / entry).replace(folder / entry)
+        reports[str(n)] = info
+    return reports
+
+
+def regenerate(job, budgets=None):
+    """Resample a frozen model. Never read hero fibers or invoke an optimizer."""
+    stage = job.root / "rods"
+    with np.load(stage / "transport.npz") as archive:
+        model = dict(archive)
+    if model["manifest"].item() != job.tag:
+        raise ValueError("Changed manifest, refit scalp transport")
+    limit = (
+        model.get("requested", model["capacity"])
+        if budgets is None
+        else model["capacity"]
+    )
+    budgets = budgets_for(int(limit), budgets)
+    for name in ("quadrature", "optics"):
+        if _digest(stage / (name + ".npz")) != model[name + "_sha256"].item():
+            raise ValueError("Inconsistent transport model")
+    source = load_curves(stage / "quadrature.npz")
+    with np.load(stage / "optics.npz") as archive:
+        optics = dict(archive)
+    _, scalp = job.surface()
+    _, host, _ = hosts(job, scalp)
+    out, _ = sample_distribution(source, model, optics, host, scalp, max(budgets))
+    return write_lods(job, out, int(model["source_count"]), budgets)
 
 
 def reconstruct(
@@ -38,6 +140,7 @@ def reconstruct(
     quantile=0.88,
     hierarchy=None,
     optics=None,
+    transport=None,
 ):
     """Recover guides and resynthesize every strand. Never read held-out photos."""
     if any(type(x) is not int for x in (count, target, batch, modes, stations)) or not (
@@ -69,6 +172,14 @@ def reconstruct(
         or set(optics) - {"steps", "resolution", "knots", "random_seed"}
     ):
         raise ValueError("Unknown optical inversion controls")
+    if transport is not None and (
+        not isinstance(transport, dict)
+        or set(transport) - {"steps", "resolution", "samples", "random_seed"}
+    ):
+        raise ValueError("Unknown scalp transport controls")
+    quadrature = design_count(count)
+    if target > 2 * quadrature:
+        raise ValueError("Requested output exceeds the supported quadrature")
     _, scalp = job.surface()
     field = job.field()
     with np.load(source) as archive:
@@ -81,18 +192,10 @@ def reconstruct(
         for k in ("root_colors", "colors", "tip_colors")
         if k in g
     }
+    head, host, body = hosts(job, scalp)
     probe = job._probe()
-    allowed = domain(job.mesh)[1]
-    head = Host(scalp.v, scalp.t, scalp.eligible, scalp.t[~allowed], scalp.part, probe)
     chart = ScalpChart.build(head, field, quantile=quantile)
     np.savez(stage / "chart.npz", **asdict(chart))
-    body = job.standing(scalp)
-    host = head
-    if body is not scalp:
-        ids = np.flatnonzero(allowed[: len(body.t)])
-        ok = np.zeros(len(body.t), bool)
-        ok[ids] = (scalp.v[scalp.t[ids]] == body.v[body.t[ids]]).all((1, 2))
-        host = Host(body.v, body.t, scalp.eligible, body.t[~ok], scalp.part, probe)
     solid = Solid(body.v, body.t, probe, 1.0, 10.0, resolution=256)
     # The inverse solver needs neither dual cells nor the legacy distance map.
     # Drop them per view so a full camera pool fits in workstation memory.
@@ -145,11 +248,11 @@ def reconstruct(
         solid,
         device=job.device,
         stations=192 if long else 128,
-        copies=int(np.ceil(target / count)),
+        copies=int(np.ceil(quadrature / count)),
     )
     np.save(stage / "settled.npy", settled)
     settled = packed_envelope(
-        settled, subset(52), chart, copies=int(np.ceil(target / count)), field=field
+        settled, subset(52), chart, copies=int(np.ceil(quadrature / count)), field=field
     )
     settled, hierarchy_state, wave = fit_hierarchy(
         settled,
@@ -163,7 +266,7 @@ def reconstruct(
         **(hierarchy or {}),
     )
     if long:
-        restored = crown_contrast(settled, chart, views, copies=target / count)
+        restored = crown_contrast(settled, chart, views, copies=quadrature / count)
     else:
         from .ridge_relief import support_sheet
 
@@ -173,8 +276,11 @@ def reconstruct(
     model["macro"] = hierarchy_state["macro"]
     np.savez(stage / "hierarchy.npz", points=settled, **hierarchy_state)
     out, stats = synthesize(
-        host, scalp, chart, g, seed, model, settled, target=target, views=subset(52)
+        host, scalp, chart, g, seed, model, settled, target=quadrature, views=subset(52)
     )
+    # The design measure is independent of the output budget. Save patch
+    # geometry before fitting any optical or scalp controls.
+    save_curves(stage / "quadrature.npz", out)
     intrinsic, lighting = fit_material(
         out,
         settled,
@@ -186,7 +292,31 @@ def reconstruct(
         **(optics or {}),
     )
     np.savez(stage / "optics.npz", **intrinsic)
+    model, allocation = fit_distribution(
+        out, head, chart, views, device=job.device, batch=batch, **(transport or {})
+    )
+    model.update(
+        manifest=np.asarray(job.tag),
+        capacity=np.int64(min(20 * count, 2 * quadrature)),
+        requested=np.int64(target),
+        quadrature_sha256=np.asarray(_digest(stage / "quadrature.npz")),
+        optics_sha256=np.asarray(_digest(stage / "optics.npz")),
+    )
+    np.savez(stage / "transport.npz", **model)
+    out, draw = sample_distribution(out, model, intrinsic, host, scalp, target)
     save_curves(stage / "groom.npz", out)
+    lods = write_lods(job, out, quadrature, budgets_for(target, None))
+    counts = np.bincount(out["parent"])
+    stats.update(
+        retained=target,
+        bundles=int((counts > 0).sum()),
+        max_bundle=int(counts.max()),
+        wisps=int(out["wisp"].sum()),
+        fine=int(out["fine"].sum()),
+        extended=int(out["extended"].sum()),
+        outer=int(out["outer"].sum()),
+    )
+    allocation.update(draw=draw, visits=model["visits"].tolist())
     return dict(
         manifest=job.tag,
         train=job.train,
@@ -198,5 +328,7 @@ def reconstruct(
         packing=packing,
         hierarchy=wave,
         optics=lighting,
+        transport=allocation,
+        lods=lods,
         **stats,
     )

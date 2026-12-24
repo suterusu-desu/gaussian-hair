@@ -39,7 +39,7 @@ set `"rods": {}` in the capture and run
 `curvilinear-groom run capture.json --device cuda`. This builds measured
 routes, reflectance anchors, optical depth, elastic rods, a signed
 crest and valley fit, packed bundles, a joint three-path material and lighting
-fit, and the checked groom from the supplied data. See [optical rods](docs/RODS.md)
+fit, photo-supported loose curls, continuous follicle transport and checked strand levels from the supplied data. See [optical rods](docs/RODS.md)
 for the inputs, optional physical seed and equivalent Python and MCP calls.
 
 ## Reproduce the copper bob
@@ -103,7 +103,7 @@ curvilinear-groom-mcp --root ./jobs
 
 Configure the client for stdio using that executable and an absolute jobs directory. Prepare each trusted job as a dedicated writable folder such as `jobs/demo` with `capture.json` and flat, local asset filenames. Only the operator chooses the root. Keep other writers out while serving. Links, special files, path components, external GLB resources and OBJ material references are rejected. Jobs can overwrite their own stage outputs. Use the CLI for an external Blender process, GPU selection or an artist recipe.
 
-All six tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `volume`, `fit`, `optimize`, `groom`, `finish`, `direct`, `drape` or `motion` in pipeline order. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate.
+All six tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `volume`, `fit`, `optimize`, `groom`, `finish`, `direct`, `rods`, `lod`, `drape` or `motion` in pipeline order. After a rod fit, the optional `budgets` array for stage `lod` resamples the learned distribution on CPU. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate.
 
 ## Input contract
 

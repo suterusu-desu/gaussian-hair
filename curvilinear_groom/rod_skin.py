@@ -7,7 +7,8 @@ from .fiber_families import hairpins, transport_offset
 from .optical_depth import ease, unit
 from .raycast import cast
 from .rod_fringe import comb_part, curl_tips, fringe_geometry, gather_ends, seat_nearby
-from .rod_geometry import distances, respace, smooth, turns, upsample
+from .rod_geometry import bend_admissible, distances, respace, smooth, turns, upsample
+from .rod_halo import choose_singles, peel, release_families
 from .strand_binding import triangle_feet
 
 
@@ -211,16 +212,27 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     tight = rng.uniform(0.62, 1.15, (count, 1)).astype("f")
     offset *= (tight * (0.36 + spread * 2.85))[..., None]
     move = offset[:, :, :1] * u + 0.55 * offset[:, :, 1:] * v
+    # Preserve the free offset until the actual companions have been
+    # chosen. Closed locks can still use their original pointed endings.
+    loose = move.copy()
     # Keep terminal companions together through the last lower wave.
     if not frame["curly"]:
-        move *= 1 - 0.42 * ease((arc / arc[:, -1:].clip(1) - 0.48) / 0.26)[..., None]
+        move *= (
+            1
+            - 0.42
+            * (~wisp)[:, None, None]
+            * ease((arc / arc[:, -1:].clip(1) - 0.48) / 0.26)[..., None]
+        )
     if "macro" in model:
         # A fitted microguide already carries the phase and curvature of the
         # ribbon. Narrow transverse spread through each pointed terminal tuft.
         fraction = arc / arc[:, -1:].clip(1)
         pin = ease((fraction - (0.62 if frame["curly"] else 0.72)) / 0.26)
         group = 1 - (0.18 if frame["curly"] else 0.12) * ease((arc - 12) / 22)
+        loose *= group[..., None]
+        pin[wisp] = 0
         move *= (group * (1 - 0.51 * pin))[..., None]
+    release_delta = loose - move
     # Stagger the tips along their own terminal tangent.
     t = np.linspace(0, 1, k, dtype="f")
     taper = ease((t - 0.62) / 0.38) if frame["curly"] else ease((t - 0.82) / 0.18)
@@ -230,16 +242,18 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     )
     move += tangent * taper[None, :, None] * stagger
     if wisp.any():
-        # One smooth lobe along a single released strand. A fixed outward
-        # vector avoids twisting a loose end through the crown.
+        # Release the end once, with no second anchor at the tip.
         a = arc[wisp]
-        start = rng.uniform(4, 16, (len(a), 1))
-        span = np.minimum(rng.uniform(38, 96, (len(a), 1)), a[:, -1:])
-        t0 = ((a - start) / span.clip(1)).clip(0, 1)
-        outward = unit(p[wisp, 0] - host.center)
-        move[wisp] += (16 * t0**2 * (1 - t0) ** 2 * rng.uniform(3, 8, (len(a), 1)))[
-            ..., None
-        ] * outward[:, None]
+        start = rng.uniform(0.28, 0.64, (len(a), 1)) * a[:, -1:]
+        t0 = ((a - start) / (a[:, -1:] - start).clip(1.0e-6)).clip(0, 1)
+        reach = (
+            rng.uniform(3, 10, len(a))
+            if frame["curly"]
+            else rng.uniform(1.6, 4.5, len(a))
+        )
+        move[wisp] += peel(
+            p[wisp], host.center, t0, reach, rng.uniform(-0.9, 0.9, len(a))
+        )
     blend = ease(arc / np.minimum(arc[:, -1:] * 0.52, 16).clip(5))
     move = move * blend[..., None] + (root.astype("f") - p[:, 0])[:, None] * (
         1 - blend[..., None]
@@ -274,6 +288,7 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
         launch = root[fan, None] + s[..., None] * tangent[:, None]
         w = ease((24 - s) / 21)[..., None]
         move[fan] += w * (launch - p[fan] - move[fan])
+        release_delta[fan] *= 1 - w
     surface = d + (move * n).sum(2)
     lift = (np.minimum(arc * 0.34, 0.15) - surface).clip(0, 3)
     spread_lift = gaussian_filter1d(maximum_filter1d(lift, 5, axis=1), 1.2, axis=1)
@@ -287,25 +302,18 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     # No subsequent smoothing after the final radius-aware tests.
     colors = palette(g, model, ids, owners, rng, feather, wisp, k)
     extended = np.zeros(count, bool)
-    if "extension" in frame:
-        # Keep the silhouette tip narrow. An extension should never become
-        # the entire cross-section of a curl.
-        active, end, fraction = frame["extension"]
-        extended = active[owners] & (wisp | (rng.random(count) < fraction[owners]))
-        if extended.any():
-            q = extended
-            fraction = rng.uniform(0.965, 1.035, (q.sum(), 1, 1))
-            points[q] += (end[owners[q]] - p[q]) * fraction
-            colors["radii"][q] *= 1 - 0.13 * ease((t - 0.5) / 0.35) * (
-                1 - ease((t - 0.92) / 0.08)
-            )
-    ok = (turns(points).max(1) < 14.94) & (bary >= 0).all(1) & ~hairpins(points)
+    ok = (
+        bend_admissible(points, host.center, wisp & frame["curly"])
+        & (bary >= 0).all(1)
+        & ~hairpins(points)
+    )
     ok[ok] &= ~host.bad(points[ok], colors["radii"][ok], face[ok])
     data = dict(
         points=points,
         host=face.astype("i4"),
         bary=bary.astype("f"),
         parent=owners.astype("i4"),
+        _open=smooth(release_delta * blend[..., None], 0.85).astype("f"),
         wisp=wisp,
         fine=np.zeros(count, bool),
         extended=extended,
@@ -343,6 +351,7 @@ def fringe(host, scalp, chart, g, seed, model, frame, rng, target):
         host=face.astype("i4"),
         bary=bary,
         parent=parent.astype("i4"),
+        _open=np.zeros_like(points, dtype="f"),
         wisp=~fine,
         fine=fine,
         extended=~fine,
@@ -405,19 +414,20 @@ def synthesize(
         from .rod_fringe import part_spacing
 
         frame["spacing"] = part_spacing(host, g["points"][seed["ids"], 0])
-    if frame["curly"]:
-        frame["extension"] = curl_tips(
-            host,
-            chart,
-            frame["p"],
-            accent_rng,
-            views=views,
-            copies=target / len(settled),
-        )
+    plan = curl_tips(
+        host,
+        chart,
+        frame["p"],
+        np.random.default_rng(random_seed + 2),
+        views=views,
+        copies=target / len(settled),
+        curly=curly,
+        details=True,
+    )
     count = len(settled)
     if not 0 < target <= count * 20:
         raise ValueError("A guide may carry at most twenty fibers")
-    goal = round(target * 0.015)
+    goal = round(target * (0.0175 if curly else 0.015))
     want = np.full(count, 20)
     accents = fringe(host, scalp, chart, g, seed, model, frame, accent_rng, target)
     parts = [accents] if accents is not None else []
@@ -430,6 +440,7 @@ def synthesize(
     )
     # Favor exterior paths over invisible wisps buried inside a lock.
     support = exposed.max(1).clip(2, 30)
+    support *= 1 + 2 * (plan.votes > 0)
     for step in range(5):
         owners, wisps = trial_fibers(want, reserved, support, goal, step, rng)
         if not len(owners):
@@ -458,7 +469,10 @@ def synthesize(
             f"Insufficient qualified rods for requested density ({room.sum()}, {reserved.sum()} wisps)"
         )
     parent, wisp = (np.concatenate([a[k] for a in parts]) for k in ("parent", "wisp"))
-    released = rng.permutation(np.flatnonzero(wisp))[:goal]
+    released, votes = choose_singles(
+        frame["p"], parts, views, target / count, goal, rng
+    )
+    goal = len(released)
     start = np.bincount(parent[released], minlength=count)
     core = np.flatnonzero(~wisp)
     order = core[np.argsort(parent[core], kind="stable")]
@@ -482,14 +496,36 @@ def synthesize(
     fine = np.concatenate([a["fine"] for a in parts])
     priority[fine[order]] = -1
     pick = order[allowed][np.argsort(priority[allowed])[: target - goal]]
+    if curly and views:
+        from .rod_support import compare_siblings
+
+        # Reprice individual, already qualified trajectories. Protect
+        # a small nucleus of each supported arc and the fine fringe.
+        gain = compare_siblings(parts, np.r_[released, pick], views)
+        merit = priority * np.exp(-np.clip(5.5 * gain[order], -2.6, 1.6))
+        protected = fine[order] | ((position < 5) & (plan.mode[parent[order]] == 2))
+        merit[protected] = -1
+        pick = order[allowed][np.argsort(merit[allowed])[: target - goal]]
     ids = np.sort(np.r_[released, pick])
     if len(ids) != target:
         raise ValueError("Insufficient qualified core fibers")
     output = {k: np.concatenate([a[k] for a in parts])[ids] for k in parts[0]}
     if "macro" in model:
         output["macro"] = model["macro"][output["parent"]]
+    output["halo_votes"] = votes[ids]
+    halo = release_families(
+        output,
+        host,
+        frame["p"],
+        plan,
+        accent_rng,
+        curly=curly,
+        views=views,
+        copies=target / count,
+    )
     groups = np.bincount(output["parent"])
     return output, {
+        "halo": halo,
         "qualified": passes,
         "retained": len(ids),
         "bundles": int((groups > 0).sum()),

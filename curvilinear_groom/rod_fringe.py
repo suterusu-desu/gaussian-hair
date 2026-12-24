@@ -148,109 +148,14 @@ def seat_nearby(roots, guides, *, capacity=5):
     return owner
 
 
-def curl_tips(host, chart, p, rng, *, views=None, copies=15):
-    """Continue selective outer locks into a tapered curling arc.
+def curl_tips(host, chart, p, rng, *, views=None, copies=15, curly=True, details=False):
+    """Find supported openings around the complete silhouette, including temples."""
+    from .rod_halo import allocate
 
-    Extrapolate the observed tangent and its bend, biased towards open air.
-    Only a small tapered subset of a selected lock follows each extension.
-    """
-    # Many real curls turn inwards before ending. The terminal vertex may
-    # lie well inside the volume, so find glancing crests on the last half.
-    count, stations = p.shape[:2]
-    t = np.linspace(0, 1, stations)
-    steps = np.arange(stations // 2, stations, 4)
-    q = p[:, steps]
-    radial = unit(q - host.center)
-    gap = np.linalg.norm(q - host.center, axis=2) - chart.sample(q)[:, :, 0]
-    tangent = unit(np.gradient(q, axis=1))
-    back = np.maximum(abs(radial[..., 0]), radial[..., 2])
-    facing = (tangent * radial).sum(2)
-    keep = (back > 0.63) & (gap > 10) & (facing > -0.27) & (facing < 0.55)
-    keep &= abs(q[:, :, 1] - host.center[1]) < 0.58 * host.width
-    keep &= q[:, :, 2] > host.center[2] - 0.3 * host.width
-    keep &= distances(p).sum(1)[:, None] > 54
-    rank = gap - 9 * abs(facing) + rng.normal(0, 1.7, gap.shape)
-    rank[~keep] = -np.inf
-    at = rank.argmax(1)
-    value = rank[np.arange(count), at]
-    exterior = value.copy()
-    valid = np.flatnonzero(np.isfinite(value))
-    taken = np.zeros(count, bool)
-    fraction = np.full(count, 0.82)
-    out = p.copy()
-    if not len(valid):
-        return taken, out, fraction
-    sites = q[np.arange(count), at]
-    flow = tangent[np.arange(count), at]
-    tree = cKDTree(sites)
-    # A cubic continuation has the same initial tangent and a free,
-    # outward turning tip. Evaluate every plausible exit before thinning.
-    k = steps[at]
-    normal = radial[np.arange(count), at]
-    a = unit(sites - p[np.arange(count), k - 4])
-    b = unit(tangent_plane(normal, a))
-    c = unit(np.cross(a, b))
-    extent = rng.uniform(10, 17.5, (count, 1))
-    p1 = sites + a * extent
-    p2 = p1 + (0.85 * a + b * rng.uniform(0.8, 1.3, (count, 1))) * extent
-    p3 = sites + (1.08 * b + a * rng.uniform(-0.24, 0.63, (count, 1))) * extent
-    p3 += c * np.sign(a[:, 1:2]) * rng.uniform(-4, 4, (count, 1))
-
-    def bend(i, u):
-        return (
-            (1 - u) ** 3 * sites[i, None, :]
-            + 3 * u * (1 - u) ** 2 * p1[i, None, :]
-            + 3 * (1 - u) * u**2 * p2[i, None, :]
-            + u**3 * p3[i, None, :]
-        )
-
-    if views:
-        from .rod_support import tip_margins
-
-        tip = bend(valid, np.linspace(0.0, 1.0, 17)[:, None])
-        credit, cost = tip_margins(p, tip, views, copies=copies)
-        support = (credit - 1.2 * cost) / (credit + cost + 1.0)
-        value[valid] += 32 * support
-        value[valid[cost > credit * 1.85 + 2.2]] = -np.inf
-    active = np.isfinite(value)
-    for i in np.argsort(-value):
-        if not active[i]:
-            continue
-        taken[i] = True
-        near = tree.query_ball_point(sites[i], rng.uniform(16, 23))
-        active[near] = False
-    if views and taken.any():
-        # Dense exits follow the evidence. Keep a much smaller population
-        # at isolated glancing extrema that a binary matte may miss.
-        open_air = np.isfinite(exterior)
-        open_air &= cKDTree(sites[taken]).query(sites)[0] > 10
-        for i in np.argsort(-exterior):
-            if not open_air[i]:
-                continue
-            taken[i] = True
-            fraction[i] = 0.39
-            open_air[tree.query_ball_point(sites[i], 23)] = False
-    for i in np.flatnonzero(taken):
-        u = t[1:, None]
-        arc = bend(i, u)
-        path = np.vstack((p[i, : k[i] + 1], arc))
-        out[i] = smooth(respace(path[None], stations), 1.35)[0]
-        if fraction[i] < 0.8:
-            continue
-        dist, choice = tree.query(sites[i], k=min(15, count))
-        choice, dist = np.atleast_1d(choice), np.atleast_1d(dist)
-        ok = (dist > 0.15) & (dist < 7) & ((flow[choice] @ flow[i]) > 0.87)
-        ok &= np.linalg.norm(p[choice, 0] - p[i, 0], axis=1) > 0.15
-        for j in choice[ok & ~taken[choice]][:2]:
-            first = steps[at[j]]
-            delta = sites[j] - sites[i]
-            # Hermite offset preserves the neighboring tangent at join.
-            off = delta * (1 - 0.81 * ease(u))
-            off += (flow[j] - a[i]) * (3 * extent[i] * u * (1 - u) ** 2)
-            companion = np.vstack((p[j, : first + 1], arc + off))
-            out[j] = smooth(respace(companion[None], stations), 1.35)[0]
-            taken[j] = True
-    return taken, out, fraction
+    plan = allocate(host, chart, p, rng, views=views, copies=copies, curly=curly)
+    if details:
+        return plan
+    return plan.mode != 0, plan.points, plan.share
 
 
 def comb_part(host, chart, path, rng):

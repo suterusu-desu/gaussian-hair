@@ -21,6 +21,7 @@ def main():
             "finish",
             "direct",
             "rods",
+            "lod",
             "drape",
             "refine",
             "check",
@@ -41,7 +42,12 @@ def main():
         action="store_true",
         help="Use the separately checked refined archive",
     )
+    parser.add_argument(
+        "--budgets", nargs="+", type=int, help="Strand counts to regenerate with lod"
+    )
     args = parser.parse_args()
+    if args.budgets is not None and args.stage != "lod":
+        parser.error("--budgets applies to lod")
     job = Pipeline(args.manifest, device=args.device)
     folder = job.root / "refined" if args.refined else job.root
     if args.refined and args.stage not in ("export", "motion", "check"):
@@ -52,6 +58,8 @@ def main():
         if not args.recipe:
             parser.error("refine requires --recipe")
         refine(job, args.recipe)
+    elif args.stage == "lod":
+        job.lod(args.budgets)
     elif args.stage == "export":
         job.export(args.blender, folder)
     elif args.stage in ("motion", "check"):

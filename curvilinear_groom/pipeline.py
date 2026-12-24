@@ -563,6 +563,12 @@ class Pipeline:
         copyfile(stage / "check.json", self.root / "check.json")
         save(self.root / "rods.json", report)
 
+    def lod(self, budgets=None):
+        """Resample the learned follicle measure at one or more budgets."""
+        from .rods import regenerate
+
+        return regenerate(self, budgets)
+
     def direct(self, *, fresh=False):
         """Fit connected fibers to original pixels, then qualify and drape."""
         from .direct_fit import fit_schedule, observations

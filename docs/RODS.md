@@ -122,15 +122,9 @@ to one and compare runs with the same device and software versions.
    Diffuse along-part root counts separately for each bank. Taper this
    shift at the frontal endpoint and carry it along the early shaft.
    Ground fine 18–24 µm radius hairs on valid faces along the front and
-   temple edge. Continue occasional outer curls through a tapered bend.
-   Compare proposed glancing arcs against optical coverage in the
-   training masks. Favor sparse exits and allow nearby parallel shafts
-   to accompany supported curls. Group longer endings by compatible
-   terminal paths and tangents.
-   Root and tip colors share a single keratin scattering model in Cycles.
-   Filter the actual sampled curves for closed tips, single-edge turns
-   below 15 degrees and radius-aware contact. A seated first segment may
-   contact its permitted follicle. Excluded triangles get no exception.
+   temple edge. Qualify the actual samples at their physical radii.
+   A seated first segment may contact its permitted follicle. Excluded
+   triangles get no exception.
 
 8. Integrate projected fiber area per voxel and axis on the qualified
    geometry. Six escape probabilities give an effective optical depth.
@@ -172,6 +166,119 @@ Only the intrinsic quantities follow the fibers into `groom.npz`.
   and longitudinal roughness, IOR 1.55. Legacy RGB anchors are still
   exported for readers without a physical shader. No probe radiance,
   visibility or scalp color is needed to shade an inverted groom.
+
+## Continuous scalp allocation and sampling
+
+The fitted patches form a kernel density model on a pole-safe, equal-area
+scalp disk. Its quadrature size depends on the number of microguides. The
+requested output count never enters either fit. A cubic potential moves
+seats by the gradient of a convex map. The lattice also predicts log mass,
+base-radius gain, elevation and lateral steering. Its analytic Jacobian
+remains positive across cell boundaries. With source mass multiplier
+`m`, density per destination area changes by `m / det(DT)`. Sampling uses
+`m` once and transports the result through T.
+
+High-resolution training frames supervise visible part, forehead and
+temple bands in the depth-tested tile renderer. It compares coverage,
+multi-scale residuals and measured axes. A second transmission exposure
+at low optical mass gives useful gradients at partly visible roots in
+otherwise opaque overhead views. A local axial mass prior limits alternating
+clumps and holes along each bank. The fitting pass uses a local tangent-plane
+model. Realization projects to eligible triangles and shortens a proposed
+move if necessary. Host color and the studio light do not vary in this fit.
+
+A deterministic inverse-CDF sequence advances one sample per represented
+ribbon, then fills using bit-reversed strata. Each draw has its own disk
+sample and transported transverse offset. The same seed and fitted model
+give nested prefixes, including the physical station attributes. Small
+draws are sparse guides. Use their reported mean multiplicity for an
+optical approximation or interpolate render strands from them. Their
+radii stay physical at every budget.
+
+- `rods.transport` accepts `resolution` (8–128), `samples` (at least 16),
+  `steps` and `random_seed`. Production defaults to an 84 × 84 cubic
+  lattice, up to 24,576 quadrature samples and at least 192 updates.
+- `rods/quadrature.npz` stores the fixed source patches and reference
+  shafts. `rods/transport.npz` records the fitted lattice, chart center,
+  seed, loss, camera visits and input digests. `rods/optics.npz` supplies
+  the intrinsic lattice. Keep these with the calibrated job, split,
+  measured flow and volume. No previously drawn groom is needed.
+- A 94,000-fiber run also checks and writes `lods/5000/groom.npz` and
+  `lods/25000/groom.npz`, each with a check and a report. For a different
+  budget run `curvilinear-groom lod capture.json --budgets 7500 24000`,
+  call `Pipeline("capture.json").lod([7500, 24000])` or send
+  `{"job":"demo","stage":"lod","budgets":[7500,24000]}` to `run_stage`.
+  Use at most 16 distinct positive counts up to the stored capacity. The
+  sampler runs on CPU without evaluating the fitting losses.
+- In each draw `sample_id` is the persistent prefix index, `patch` is the
+  source index, `scalp_uv` is the final disk location and `root_uv` is
+  the mesh UV. `density` reports the normalized relative prediction at
+  the source patch. `step_fraction` records the accepted move. Zero means
+  the original triangle was used. The finite mesh, clearance line search
+  and discrete sampling introduce small deviations from the smooth field.
+
+## Airy ends and the dense contour
+
+The signed-distance loss uses the strict 50% matte on the fitted carrier
+rods. The renderer still evaluates the complete groom. After the packed
+fit, sample alternate endings and score them in the training cameras.
+Keep partial mattes in the 3–55% range. Also estimate opacity from narrow
+dark lines against the nearby studio background. That second signal helps
+when a thresholded segmentation has already lost the faint ends. Fixed
+head and bust depth block it over the subject. A textured backdrop or
+large camera drift can still make the estimate unreliable.
+
+Measure the narrow lines that protrude from the opaque region, including
+curls with a dark center and translucent edges. Weighted shortest paths
+follow the lines back to the dense mass. When distance peaks before the
+visible tip, test continuations through the bend until support stops.
+Lift each track at the depth of a nearby grazing guide. The first cubic
+arm follows the guide tangent and the second fits the measured arc. This
+is a surface-based depth estimate, so compare several bends and retain
+a lifted shape only when it beats the original continuation across views.
+
+The score uses visible transmittance, local orientation, exposed length
+and turning. A curl that looks convincing in one view can project to a
+straight spike in another. Charge clear rays in those views and allow
+closer exits where multiple cameras see them. Neighboring locks may
+share the bend. Each keeps its own launch and staggered ending. The
+density selector also considers the change in projected optical support
+from individual siblings. It preserves the fine fringe and the nucleus
+of supported curl families.
+
+Other terminal groups peel away from the last wave. Single flyaways
+compete for a separate budget. Check projected visibility again on
+each actual candidate before sampling the continuous scalp distribution.
+The number released depends on photographic support and clearance.
+Each free tip tapers to a 4 µm radius. The transverse offset gathered
+for a pointed core tuft is restored when the solver tests a free child.
+
+Within each transported microguide, allocate adjacent intervals to its
+open curl and dense sheet. A complete stratified cycle targets 3–10
+fibers per small curl or one flyaway, preserving the total learned mass
+of the guide. A guide with too little mass for a group retains at least
+one dense sibling when feasible. Shorter prefixes can sample only part
+of that curl.
+
+Every release and resampled LOD must clear the host and reject closed
+hairpins. Core fibers, the crown above the chart center, long styles and
+the first 55% of each strand stay below 15° per edge. Only designated loose
+curly ends below the crown may turn by up to 35°, beyond 55% in both arc
+length and sample index. A curl returning into the crown loses that allowance.
+
+- `release` is 0 for the dense layer, 1 for lifted companions, 2 for
+  glancing curls and 3 for single flyaways. `outer` marks all three free
+  classes and `curly_tip` enables the spatially restricted bend test.
+- `halo_votes` records training cameras with a soft witness for the
+  individual path before scalp resampling. `extended` marks hook members,
+  `traced` marks those sharing a lifted image track and `wisp` marks
+  single flyaways.
+- `reach_mm` records the proposed lift or maximum excursion of the
+  photographed track from its start. The visible gap behind a strand also
+  depends on its neighbors, camera and host depth.
+- The design allocates small subgroups inside a guide. Visibility, contact
+  rejection and progressive sampling change the final number per guide.
+  Sparse draws can retain only a single representative.
 
 ## Receipts and limitations
 
