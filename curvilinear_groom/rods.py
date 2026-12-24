@@ -11,6 +11,7 @@ from .path_flux import Host
 from .refine import load_curves, save_curves
 from .rod_fit import optimize_rods
 from .rod_geometry import distances, envelope, packed_envelope, reduce_guides
+from .rod_hierarchy import fit_hierarchy
 from .rod_packing import settle_rods
 from .rod_skin import synthesize
 from .strand_fit import Solid
@@ -28,6 +29,7 @@ def reconstruct(
     modes=16,
     stations=56,
     quantile=0.88,
+    hierarchy=None,
 ):
     """Recover guides and resynthesize every strand. Never read held-out photos."""
     if any(type(x) is not int for x in (count, target, batch, modes, stations)) or not (
@@ -40,6 +42,20 @@ def reconstruct(
         raise ValueError("Invalid rod budget or too few training cameras")
     if job.device == "cpu" and count > 512:
         raise ValueError("Use --device cuda for production rod fitting")
+    if hierarchy is not None and (
+        not isinstance(hierarchy, dict)
+        or set(hierarchy)
+        - {
+            "steps",
+            "count",
+            "random_seed",
+            "ridge_weight",
+            "cohesion",
+            "lr",
+            "relief_strength",
+        }
+    ):
+        raise ValueError("Unknown ribbon controls")
     _, scalp = job.surface()
     field = job.field()
     with np.load(source) as archive:
@@ -122,6 +138,25 @@ def reconstruct(
     settled = packed_envelope(
         settled, subset(52), chart, copies=int(np.ceil(target / count)), field=field
     )
+    settled, hierarchy_state, wave = fit_hierarchy(
+        settled,
+        seed,
+        views,
+        solid,
+        chart.center,
+        long=long,
+        device=job.device,
+        batch=batch,
+        **(hierarchy or {}),
+    )
+    if not long:
+        from .ridge_relief import support_sheet
+
+        restored = support_sheet(settled, chart, field)
+        hierarchy_state["change"] += restored - settled
+        settled = restored
+    model["macro"] = hierarchy_state["macro"]
+    np.savez(stage / "hierarchy.npz", points=settled, **hierarchy_state)
     out, stats = synthesize(
         host, scalp, chart, g, seed, model, settled, target=target, views=subset(52)
     )
@@ -135,5 +170,6 @@ def reconstruct(
         drape=drape,
         fit=fit,
         packing=packing,
+        hierarchy=wave,
         **stats,
     )

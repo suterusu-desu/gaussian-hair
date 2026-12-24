@@ -214,6 +214,13 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     # Keep terminal companions together through the last lower wave.
     if not frame["curly"]:
         move *= 1 - 0.42 * ease((arc / arc[:, -1:].clip(1) - 0.48) / 0.26)[..., None]
+    if "macro" in model:
+        # A fitted microguide already carries the phase and curvature of the
+        # ribbon. Narrow transverse spread through each pointed terminal tuft.
+        fraction = arc / arc[:, -1:].clip(1)
+        pin = ease((fraction - (0.62 if frame["curly"] else 0.72)) / 0.26)
+        group = 1 - (0.18 if frame["curly"] else 0.12) * ease((arc - 12) / 22)
+        move *= (group * (1 - 0.51 * pin))[..., None]
     # Stagger the tips along their own terminal tangent.
     t = np.linspace(0, 1, k, dtype="f")
     taper = ease((t - 0.62) / 0.38) if frame["curly"] else ease((t - 0.82) / 0.18)
@@ -347,6 +354,31 @@ def fringe(host, scalp, chart, g, seed, model, frame, rng, target):
     return {k: v[ok] for k, v in data.items()}
 
 
+def trial_fibers(want, reserved, support, goal, step, rng):
+    """Allocate new trials without excluding a full yet wisp-free bundle.
+
+    Qualification may already have filled every core slot on a guide. A
+    successful singleton on that guide replaces a core fiber at selection
+    time. Failed trials never count toward the requested wisp quota.
+    """
+    num = want.copy() if step == 0 else (want * 1.6).astype(int).clip(0, 10)
+    retry = step > 0 and reserved.sum() < goal
+    active = np.flatnonzero(~reserved if retry else ((num > 0) & ~reserved))
+    slots = min(len(active), max(0, round(1.38 * goal) - reserved.sum()))
+    select = (
+        rng.choice(
+            active, slots, replace=False, p=support[active] / support[active].sum()
+        )
+        if slots
+        else np.empty(0, int)
+    )
+    num[select] = np.maximum(1, num[select])
+    owners = np.repeat(np.arange(len(num)), num)
+    wisps = np.zeros(len(owners), bool)
+    wisps[np.cumsum(num)[select] - 1] = True
+    return owners, wisps
+
+
 def synthesize(
     host,
     scalp,
@@ -399,22 +431,9 @@ def synthesize(
     # Favor exterior paths over invisible wisps buried inside a lock.
     support = exposed.max(1).clip(2, 30)
     for step in range(5):
-        num = want if step == 0 else (want * 1.6).astype(int).clip(0, 10)
-        owners = np.repeat(np.arange(count), num)
+        owners, wisps = trial_fibers(want, reserved, support, goal, step, rng)
         if not len(owners):
             break
-        marked = (num > 0) & ~reserved
-        wisps = np.zeros(len(owners), bool)
-        active = np.flatnonzero(marked)
-        slots = min(len(active), max(0, round(1.38 * goal) - reserved.sum()))
-        select = (
-            rng.choice(
-                active, slots, replace=False, p=support[active] / support[active].sum()
-            )
-            if slots
-            else []
-        )
-        wisps[np.cumsum(num)[select] - 1] = True
         passed = 0
         for start in range(0, len(owners), 6144):
             b = slice(start, start + 6144)
@@ -467,6 +486,8 @@ def synthesize(
     if len(ids) != target:
         raise ValueError("Insufficient qualified core fibers")
     output = {k: np.concatenate([a[k] for a in parts])[ids] for k in parts[0]}
+    if "macro" in model:
+        output["macro"] = model["macro"][output["parent"]]
     groups = np.bincount(output["parent"])
     return output, {
         "qualified": passes,

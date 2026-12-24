@@ -55,6 +55,10 @@ routes. A batch requires 8 to 16 distinct cameras. Budget enough updates to
 cover all training rows. Check visits in the report. Small CPU tests support
 up to 512 guides. At full scale the implementation keeps training tensors on
 the device. Memory grows with total image area and the number of rod samples.
+Camera order and sampling seeds are deterministic. Parallel reductions
+during fitting can change individual placements across rebuilds. For a
+byte-level CPU isolation test, pin the BLAS, OpenMP and Numba thread counts
+to one and compare runs with the same device and software versions.
 
 ## Method and units
 
@@ -88,8 +92,26 @@ the device. Memory grows with total image area and the number of rod samples.
    Check the packed silhouette using projected optical area. Fair
    unsupported crests and use tangent frames with fitted roll to attach
    independent neighboring follicles. No elevated layer is exported.
-5. Allocate up to 20 physical fibers per rod, including separately
-   released single wisps. Pigment diversity comes from bounded per-fiber
+5. Fit a hierarchy at three scales. Pool each training photo to three
+   resolutions chosen from focal length and working distance. Steer the
+   negative Gaussian Hessian of log luminance along the dominant eigenaxis.
+   Compare signed responses, downweighting isotropic patches and excluding
+   the matte boundary. Fit the transmittance-weighted relief of the packed
+   guides directly through the same 16 × 16 rasterizer. A crest has opposite
+   polarity from a shadow valley. Color stays fixed during this fit.
+   Couple compatible departures over 0–25 mm and phase-align each route
+   to a medoid in position and tangent space. Optimize the transported
+   spline, arched cross section and residual microguide motion together.
+   The section targets range from 10 to 18 mm. A dense visibility pass
+   transfers the measured surface relief and transverse attraction to the
+   visible shafts. Protect the upper scanline envelope as the lower
+   curtains release in long hair. On short styles, restore lost interior
+   opacity and depress unsupported arches over their full span. This
+   shape-from-contrast cue is
+   approximate in regions with strong specular highlights.
+6. Allocate up to 20 physical fibers per rod, including separately
+   released single wisps. After failed singleton trials a full bundle can
+   try another wisp. A qualified wisp occupies one of the same slots. Pigment diversity comes from bounded per-fiber
    gain and the fitted bundle value. Seed reflectance sets the palette.
    Along the part, stagger near-bank seats and vary crossing heights.
    Diffuse along-part root counts separately for each bank. Taper this
@@ -112,7 +134,15 @@ rest paths, spline fit, settled guides, candidate groom, qualification and
 training report under `rods/`. A passing candidate replaces the working
 groom. An exported job is protected from replacement. A rerun uses the
 frozen seed for the explicit stage and checks its manifest digest.
-The `fine` and `extended` arrays are boolean per-fiber labels.
+The default hierarchy has 208 ribbons, limited by the number of distinct
+routes. Its fine fit adds 480 updates for long styles or 448 for short styles.
+Small CPU fixtures run at least one camera epoch. Override `rods.hierarchy.count`, `steps`, `ridge_weight`, `cohesion`,
+`relief_strength`, `lr` or `random_seed` in the nested object for controlled
+fits. See `rods.json` for per-level losses and separate camera visits.
+`rods/hierarchy.npz` contains the macro assignment, spine indices,
+section widths in mm, phase map, dense positions and fitted coefficients.
+In `groom.npz` the per-fiber arrays `parent` and `macro` index the microguide
+and macro ribbon. The `fine` and `extended` arrays are boolean per-fiber labels.
 Inspect the reflective anchors, training visits and packing residuals in
 `rods.json`, and the continuous segment tests in `check.json`.
 

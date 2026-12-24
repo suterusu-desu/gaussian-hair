@@ -37,7 +37,8 @@ The base installation only provides dependencies for lightweight strand consumer
 For a capture that already has a Gaussian archive, install the `rods` extra,
 set `"rods": {}` in the capture and run
 `curvilinear-groom run capture.json --device cuda`. This builds measured
-routes, reflectance anchors, optical depth, elastic rods, packed bundles
+routes, reflectance anchors, optical depth, elastic rods, a signed
+crest and valley fit, packed bundles
 and the checked groom from the supplied data. See [optical rods](docs/RODS.md)
 for the inputs, optional physical seed and equivalent Python and MCP calls.
 
