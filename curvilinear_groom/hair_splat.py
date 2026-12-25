@@ -64,6 +64,53 @@ def composite(index, depth, tau, features, size):
     return result.index_add_(0, idx, features[order] * weight[:, None])
 
 
+class Probe:
+    """Side outputs of one rasterizer pass.
+
+    The forward pass fills `moments` with expected depth, depth variance and final
+    transmittance per pixel. A caller may then set an `error` image. The backward
+    pass fills `score` per segment: the error summed under its blending weight, and
+    the largest blending weight that it has in any pixel.
+    """
+
+    def __init__(self):
+        self.moments = self.error = self.score = None
+        self.segments = 0
+
+    def per_curve(self, count):
+        """Error sums and largest weights of `count` curves of equal length."""
+        score = self.score.view(count, -1, 2)
+        return score[..., 0].sum(1), score[..., 1].amax(1)
+
+
+@torch.no_grad()
+def witness(probe, index, depth, tau, edge, count, shape):
+    """Reference of the side outputs. The scores do not wait for a backward pass."""
+    order = depth.argsort()
+    order = order[index[order].argsort(stable=True)]
+    idx, thickness = index[order], tau[order].double()
+    prefix = torch.cat([thickness.new_zeros(1), thickness.cumsum(0)])[:-1]
+    start = torch.ones_like(idx)
+    start[1:] = (idx[1:] != idx[:-1]).long()
+    local = prefix - prefix[start.bool()][start.cumsum(0) - 1]
+    weight = torch.exp(-local) * -torch.expm1(-thickness)
+    z = depth[order].double()
+
+    def total(value):
+        return value.new_zeros(shape[0] * shape[1]).index_add_(0, idx, value)
+
+    alpha = total(weight)
+    mean = total(weight * z) / alpha.clamp_min(1e-30)
+    spread = total(weight * (z - mean[idx]).square()) / alpha.clamp_min(1e-30)
+    probe.moments = torch.stack((mean, spread, 1 - alpha), 1).view(*shape, 3).to(tau)
+    probe.segments, owner = count, edge[order]
+    probe.score = tau.new_zeros((count, 2))
+    if probe.error is not None:
+        value = (weight * probe.error.flatten()[idx]).to(tau)
+        probe.score[:, 0].index_add_(0, owner, value)
+    probe.score[:, 1].scatter_reduce_(0, owner, weight.to(tau), "amax")
+
+
 @torch.no_grad()
 def _footprint(a, b, extent, height, width):
     low = (torch.minimum(a, b) - extent[:, None]).floor().long()
@@ -199,11 +246,13 @@ def rasterize(
     mip_variance=None,
     backend="auto",
     appearance=None,
+    probe=None,
 ):
     """Composite independent projected segments with per-segment attributes.
 
     `softening` in px² fades the direction of segments too short to have one.
     A FiberLight appearance supplies linear segment radiance in place of gray.
+    A `probe` collects depth moments and scores of the segments.
     """
     h, w = image_size
     a, b = ends
@@ -258,7 +307,17 @@ def rasterize(
         if depth_mode != "midpoint":
             raise ValueError("Tiles require midpoint ordering")
         return render_tiles(
-            a, b, z, radius, mass, features, image_size, zbuffer, kernel, appearance
+            a,
+            b,
+            z,
+            radius,
+            mass,
+            features,
+            image_size,
+            zbuffer,
+            kernel,
+            appearance,
+            probe,
         )
     if appearance is not None:
         from .fiber_light import radiance
@@ -274,6 +333,8 @@ def rasterize(
         depth = depth[visible]
         edge, px, pixel = edge[visible], px[visible], pixel[visible]
     tau = convolution(pixel, a[edge], b[edge], radius[edge], kernel) * mass[edge]
+    if probe is not None:
+        witness(probe, px, depth, tau, edge, len(a), (h, w))
     return composite(px, depth, tau, features[edge], h * w).reshape(
         h, w, features.shape[1]
     )

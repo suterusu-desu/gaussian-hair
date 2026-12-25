@@ -195,6 +195,10 @@ cannot supply 3D strand ground truth.
 
 ## References
 
-George Shramko, Shrisudhan Govindarajan, Rudy Lam, Yizheng Xie, Daniel Rebain, David B. Lindell and Andrea Tagliasacchi, [Spaghetti Splatting: Differentiating Curvilinear Dirac Masses via Convolution](https://arxiv.org/abs/2611.12716v2), 2026. Independent implementation. Projection uses [gsplat](https://github.com/nerfstudio-project/gsplat). [Google GNM](https://github.com/google/GNM) is one optional source of labeled head geometry.
+George Shramko, Shrisudhan Govindarajan, Rudy Lam, Yizheng Xie, Daniel Rebain, David B. Lindell and Andrea Tagliasacchi, [Spaghetti Splatting: Differentiating Curvilinear Dirac Masses via Convolution](https://arxiv.org/abs/2611.12716v2), 2026. Independent implementation.
+
+Florian Hahlbohm, Linus Franke, Lukas Radl, Darius Rückert, Tim Weyrich, Martin Eisemann and Marcus Magnor, [EViL: Tomographic Error-Volume-in-the-Loop Densification for 3DGS](https://arxiv.org/abs/2612.39566), 2026. Independent implementation, adapted to connected fibers.
+
+Projection uses [gsplat](https://github.com/nerfstudio-project/gsplat). [Google GNM](https://github.com/google/GNM) is one optional source of labeled head geometry.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

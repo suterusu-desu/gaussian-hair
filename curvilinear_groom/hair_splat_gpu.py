@@ -113,11 +113,15 @@ def extension(arch):
     for func, ints, ptrs in [
         (lib.count_bins, 4, 2),
         (lib.sort_bins, 5, 10),
-        (lib.paint, 4, 10),
+        (lib.paint, 4, 13),
         (lib.fiber_shader, 1, 10),
     ]:
         func.argtypes = [ct.c_void_p] + [ct.c_int] * ints + [ct.c_void_p] * ptrs
         func.restype = ct.c_int
+    lib.cast_errors.argtypes = (
+        [ct.c_void_p] + [ct.c_int] * 4 + [ct.c_float] + [ct.c_void_p] * 10
+    )
+    lib.cast_errors.restype = ct.c_int
     return lib
 
 
@@ -135,7 +139,7 @@ def _backend():
 
 class _Tiles(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, data, z, wall, h, w, beta):
+    def forward(ctx, data, z, wall, h, w, beta, probe):
         with torch.cuda.device(data.device):
             lib = _backend()
             n = len(data)
@@ -145,6 +149,11 @@ class _Tiles(torch.autograd.Function):
                 return torch.empty(shape, device=data.device, dtype=dtype)
 
             image = data.new_zeros((h, w, 6))
+            moments = None
+            if probe is not None:
+                probe.segments = n
+                moments = probe.moments = data.new_zeros((h, w, 3))
+                moments[..., 2] = 1
             count = buf(n)
             _launch(lib, "count_bins", n, nx, ny, beta, data, count)
             prefix = count.cumsum(0, dtype=torch.int64)
@@ -198,19 +207,30 @@ class _Tiles(torch.autograd.Function):
                 image,
                 None,
                 None,
+                moments,
+                None,
+                None,
             )
             ctx.save_for_backward(data, z, wall, ids, span, tasks, cache, image)
-            ctx.beta = beta
+            ctx.beta, ctx.probe = beta, probe
             return image
 
     @staticmethod
     def backward(ctx, grad):
         if ctx.empty:
-            return torch.zeros_like(ctx.saved_tensors[0]), None, None, None, None, None
+            return torch.zeros_like(ctx.saved_tensors[0]), *[None] * 6
         data, z, wall, ids, span, tasks, cache, image = ctx.saved_tensors
         h, w = image.shape[:2]
         with torch.cuda.device(data.device):
             result = torch.zeros_like(data)
+            error = score = None
+            if ctx.probe is not None:
+                error = ctx.probe.error
+                if error is not None:
+                    error = error.to(data).contiguous()
+                    if error.shape != (h, w):
+                        raise ValueError("Expected one error per pixel")
+                score = ctx.probe.score = data.new_zeros((len(data), 2))
             _launch(
                 _backend(),
                 "paint",
@@ -228,8 +248,11 @@ class _Tiles(torch.autograd.Function):
                 image,
                 grad.contiguous(),
                 result,
+                None,
+                error,
+                score,
             )
-        return result, None, None, None, None, None
+        return result, *[None] * 6
 
 
 class _Cuticle(torch.autograd.Function):
@@ -293,7 +316,9 @@ def shade_fibers(t, v, m, sh):
         return _Cuticle.apply(*(a.contiguous() for a in (t, v, m, sh)))
 
 
-def render_tiles(a, b, z, radius, mass, features, shape, wall, kernel, appearance=None):
+def render_tiles(
+    a, b, z, radius, mass, features, shape, wall, kernel, appearance=None, probe=None
+):
     h, w = shape
     n = len(a)
     if not n or h <= 0 or w <= 0 or kernel not in ("gaussian", "beta"):
@@ -332,5 +357,6 @@ def render_tiles(a, b, z, radius, mass, features, shape, wall, kernel, appearanc
         h,
         w,
         int(kernel == "beta"),
+        probe,
     )
     return out[:, :, :4] if gray else out

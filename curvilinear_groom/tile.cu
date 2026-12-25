@@ -96,9 +96,13 @@ __device__ float line(Fiber e,float x,float y,Slope& g){
 }
 // Save the transmission and nonconstant feature prefixes at each bucket.
 // Reverse blocks replay one bucket independently, with no per-hit tape.
+// Side outputs are optional. Forward: expected depth, its variance and the final
+// transmittance of every pixel. Reverse: for every segment, an error image summed
+// under its blending weight, and the largest of these weights.
 template<bool Beta,bool Back>
 __global__ void shade(int w,int h,int nx,const Fiber* data,const float* depth,const float* wall,
-        const int* ids,const int2* span,int2* tasks,float* saved,float* image,const float* grad,Fiber* dest){
+        const int* ids,const int2* span,int2* tasks,float* saved,float* image,const float* grad,Fiber* dest,
+        float* moments,const float* error,float* score){
     int lane=threadIdx.x, bucket=blockIdx.x;
     int tile=Back?tasks[bucket].x:bucket;
     if(tile<0) return;
@@ -111,6 +115,8 @@ __global__ void shade(int w,int h,int nx,const Fiber* data,const float* depth,co
     float px=x+.5f,py=y+.5f;
     float sum[Channels]={},di[Channels]={};
     float tr=1,remaining=0;
+    // Depths count from the first hit, or the variance would drown in rounding.
+    float origin=0,first=0,second=0;
     int start=Back?tasks[bucket].y:s.x;
     int stop=Back?min(start+Batch,s.y):s.y;
     if(Back && live){
@@ -167,7 +173,18 @@ __global__ void shade(int w,int h,int nx,const Fiber* data,const float* depth,co
                 atomicAdd(&out->ax,gain*g.ax);atomicAdd(&out->ay,gain*g.ay);
                 atomicAdd(&out->bx,gain*g.bx);atomicAdd(&out->by,gain*g.by);
                 atomicAdd(&out->r,gain*g.r);
+                if(score){
+                    float* own=score+2*original[j];
+                    if(error) atomicAdd(own,weight*error[pixel]);
+                    // Positive floats keep their order as integers.
+                    atomicMax(reinterpret_cast<int*>(own+1),__float_as_int(weight));
+                }
             }else{
+                if(moments){
+                    if(tr==1.f) origin=z[j];
+                    float dz=z[j]-origin;
+                    first+=weight*dz; second+=weight*dz*dz;
+                }
                 #pragma unroll
                 for(int c=1;c<Channels;c++) sum[c]+=weight*f.f[c];
             }
@@ -178,6 +195,12 @@ __global__ void shade(int w,int h,int nx,const Fiber* data,const float* depth,co
         sum[0]=1-tr;
         #pragma unroll
         for(int c=0;c<Channels;c++) image[pixel*Channels+c]=sum[c];
+        if(moments && tr<1.f){
+            float mean=first/(1-tr);
+            moments[3*pixel]=origin+mean;
+            moments[3*pixel+1]=fmaxf(0.f,second/(1-tr)-mean*mean);
+            moments[3*pixel+2]=tr;
+        }
     }
 }
 API int count_bins(cudaStream_t stream,int n,int nx,int ny,int beta,Fiber* data,int* count){
@@ -193,10 +216,11 @@ API int sort_bins(cudaStream_t stream,int n,int m,int nx,int ny,int beta,Fiber* 
     return cudaGetLastError();
 }
 API int paint(cudaStream_t stream,int w,int h,int nb,int beta,Fiber* data,float* z,float* wall,
-    int* ids,int2* span,int2* tasks,float* saved,float* image,float* grad,Fiber* dest){
+    int* ids,int2* span,int2* tasks,float* saved,float* image,float* grad,Fiber* dest,
+    float* moments,float* error,float* score){
     int nx=(w+15)/16,ny=(h+15)/16;
     int blocks=grad?nb:nx*ny;
-    #define CALL(B,D) shade<B,D><<<blocks,Pixels,0,stream>>>(w,h,nx,data,z,wall,ids,span,tasks,saved,image,grad,dest)
+    #define CALL(B,D) shade<B,D><<<blocks,Pixels,0,stream>>>(w,h,nx,data,z,wall,ids,span,tasks,saved,image,grad,dest,moments,error,score)
     if(grad){if(beta){CALL(true,true);}else{CALL(false,true);}}
     else{if(beta){CALL(true,false);}else{CALL(false,false);}}
     return cudaGetLastError();
@@ -307,5 +331,89 @@ API int fiber_shader(cudaStream_t stream,int n,float* t,float* v,float* m,float*
                      float* color,float* grad,float* dm,float* dsh,float* dt,float* dv){
     if(grad) cuticle<true><<<(n+127)/128,128,0,stream>>>(n,t,v,m,sh,color,grad,dm,dsh,dt,dv);
     else cuticle<false><<<(n+127)/128,128,0,stream>>>(n,t,v,m,sh,color,grad,dm,dsh,dt,dv);
+    return cudaGetLastError();
+}
+
+// Optical depth of ellipsoids that carry the errors of another model. The sum does
+// not depend on their order, so every ellipsoid visits its own pixels and nothing is
+// sorted. In the camera frame x=(z-mz)d-e lies on the ray, with d.z=1 and e the offset
+// of the mean at its own depth. The precision matrix G then gives the closest
+// approach r2=e'Ge-(e'Gd)^2/k2 at depth mz+e'Gd/k2, with k2=d'Gd.
+constexpr float Reach=11.0825270903f; // 2 ln 255, where the falloff is 1/255.
+__device__ float falloff(bool gauss,float r2,float& slope){
+    if(gauss){
+        float h=sqrtf(fmaxf(0.f,Reach-r2));
+        float val=2.5066282746f*expf(-.5f*r2)*erff(h*.7071067812f);
+        slope=-.5f*val-(1.f/255)/fmaxf(h,1e-3f);
+        return val;
+    }
+    float h=sqrtf(fmaxf(0.f,7.f-r2));
+    slope=-2.f/7*h;
+    return 4.f/21*h*h*h;
+}
+template<bool Back>
+__global__ void cast(int n,int w,int h,int gauss,float beta,const float* inv,const float* blob,
+        const int4* boxes,const float* moments,const float* wall,float* image,const float* grad,
+        const float* error,float* dest,float* share){
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n) return;
+    const float* p=blob+10*i;
+    const float mx=p[0],my=p[1],mz=p[2],g0=p[3],g1=p[4],g2=p[5],g3=p[6],g4=p[7],g5=p[8],rho=p[9];
+    const float cutoff=gauss?Reach:7.f;
+    int4 b=boxes[i];
+    float out[10]={},known=0;
+    for(int y=max(0,b.y);y<min(h,b.w);++y) for(int x=max(0,b.x);x<min(w,b.z);++x){
+        int pixel=y*w+x;
+        float u=x+.5f,v=y+.5f;
+        float dx=inv[0]*u+inv[1]*v+inv[2],dy=inv[3]*u+inv[4]*v+inv[5];
+        float ex=mx-mz*dx,ey=my-mz*dy;
+        float hx=g0*dx+g1*dy+g2,hy=g1*dx+g3*dy+g4,hz=g2*dx+g4*dy+g5;
+        float fx=g0*ex+g1*ey,fy=g1*ex+g3*ey,fz=g2*ex+g4*ey;
+        float k2=dx*hx+dy*hy+hz,ik=1.f/k2,a=ex*hx+ey*hy,q=ex*fx+ey*fy;
+        float r2=q-a*a*ik;
+        if(!(r2<cutoff)) continue;
+        float z=mz+a*ik;
+        if(wall && z>wall[pixel]) continue;
+        float slope,val=falloff(gauss,r2,slope);
+        float size=rho*sqrtf((dx*dx+dy*dy+1)*ik);
+        float weight=1,dz=0,dk=0;
+        if(moments){
+            float E=moments[3*pixel],T=moments[3*pixel+2];
+            float band=moments[3*pixel+1]+beta*beta*E*E;
+            if(T<1.f){
+                float D=ik+band,off=z-E;
+                float held=(1-T)*sqrtf(band/D)*expf(-.5f*off*off/D);
+                weight=held+T;
+                dz=-held*off/D;
+                dk=held*.5f*(1-off*off/D)/D*ik*ik;
+            }
+        }
+        float s=size*val*weight;
+        if(!Back){atomicAdd(image+pixel,s); continue;}
+        float back=grad[pixel];
+        if(error) known+=s*fminf(1.f,error[pixel]/fmaxf(image[pixel],1e-6f));
+        float A=back*size*weight*slope,B=back*size*val*dz;
+        float C=back*(size*val*dk-.5f*s*ik);
+        float ca=ik*(B-2*a*A),ck=C+a*ik*ik*(A*a-B);
+        float ge0=2*A*fx+ca*hx,ge1=2*A*fy+ca*hy;
+        out[0]+=ge0; out[1]+=ge1;
+        out[2]+=B-ge0*dx-ge1*dy;
+        out[3]+=A*ex*ex+ca*dx*ex+ck*dx*dx;
+        out[4]+=2*A*ex*ey+ca*(dx*ey+dy*ex)+2*ck*dx*dy;
+        out[5]+=ca*ex+2*ck*dx;
+        out[6]+=A*ey*ey+ca*dy*ey+ck*dy*dy;
+        out[7]+=ca*ey+2*ck*dy;
+        out[8]+=ck;
+        out[9]+=back*size*val*weight/rho;
+    }
+    if(Back){
+        for(int c=0;c<10;c++) dest[10*i+c]=out[c];
+        if(share) share[i]=known;
+    }
+}
+API int cast_errors(cudaStream_t stream,int n,int w,int h,int gauss,float beta,float* inv,float* blob,
+    int4* boxes,float* moments,float* wall,float* image,float* grad,float* error,float* dest,float* share){
+    #define CAST(B) cast<B><<<(n+63)/64,64,0,stream>>>(n,w,h,gauss,beta,inv,blob,boxes,moments,wall,image,grad,error,dest,share)
+    if(grad) CAST(true); else CAST(false);
     return cudaGetLastError();
 }
