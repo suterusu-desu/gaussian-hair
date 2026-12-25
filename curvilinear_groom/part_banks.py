@@ -14,6 +14,7 @@ from scipy.ndimage import (
 )
 from scipy.spatial import cKDTree
 
+from .face_frame import displace
 from .fiber_families import hairpins
 from .optical_depth import ease, unit
 from .raycast import cast
@@ -266,13 +267,53 @@ def thin_places(host, points, radii, spots, *, cell=0.6):
     return np.min(depth, 0)
 
 
-def cover_bare(host, groom, rng, *, reach=40.0, depth=3.0, rounds=9, pull=8.0):
+def crowded(host, points, *, cell=4.0, below=0.1):
+    """Mean density of the hair around each hair, zero for hair near the top."""
+    p = points[:, ::4].astype(float)
+    low = p.min((0, 1))
+    i = ((p - low) / cell).astype(int)
+    size = i.max((0, 1)) + 1
+    flat = np.ravel_multi_index(np.moveaxis(i, 2, 0), size)
+    step = distances(p).mean(1)
+    many = np.bincount(flat.ravel(), np.repeat(step, p.shape[1]), size.prod())
+    many = gaussian_filter(many.reshape(size), 0.7).ravel()[flat]
+    under = p[..., 1] > host.center[1] - below * host.width
+    return (many * under).mean(1) * under[:, p.shape[1] // 2 :].all(1)
+
+
+def on_part(host, p, width=1.5):
+    """Rows of the shafts that lie on or above the open part line."""
+    first, last = host.part[0, 0], host.part[-1, 0]
+    u = (p[..., 2] - first) / (last - first)
+    on = (abs(host.side(p)) < width) & (u > 0) & (u < 0.95)
+    return (on & crown(host, p)).any(1)
+
+
+def on_outline(host, p, *, deep=2.5):
+    """Rows of the shafts that come within `deep` mm of the surface over the crown."""
+    from .photo_locks import Envelope
+
+    shape = Envelope(p, np.asarray(host.center, float))
+    q = p[:, ::2]
+    place, far, _ = shape.unroll(q)
+    return ((far > shape.limit(place) - deep) & crown(host, q)).any(1)
+
+
+def cover_bare(
+    host, groom, rng, *, reach=40.0, depth=3.0, rounds=9, pull=8.0, lend=0, before=()
+):
     """Draw a few neighboring hairs over thin places beside the part.
 
     Finishing gathers hairs into locks and can open a hole that shows the scalp
     from some side. Follicles stay in place, and a hair that would touch the skin
     or bend too sharply moves less or not at all. Returns the number of chosen
     hairs and the thin area in mm2 before and after.
+
+    With `lend`, no neighbor moves. Up to that many hairs from the densest places
+    below become second hairs of the follicles beside the gap, the rows `before`
+    ahead of all others. A hair that covers a thin place itself or forms the outline
+    of the crown is not lent, and
+    hairs on the part line get no second hair and none moves onto it.
     """
     from .fiber_finish import relax_bends
 
@@ -289,6 +330,22 @@ def cover_bare(host, groom, rng, *, reach=40.0, depth=3.0, rounds=9, pull=8.0):
     k = int(np.clip((arc < 110).sum(1).max() + 2, 8, points.shape[1]))
     width = 2 * float(np.median(groom["radii"][rows, 2]))
     still, area = np.ones(len(rows), bool), []
+    spare = np.zeros(0, int)
+    if lend:
+        p = points[rows, :k].astype(float)
+        seen = thin_places(host, p, groom["radii"][rows, :k], spots)
+        poor = cKDTree(spots[seen < 1.5 * depth])
+        far = poor.query(p[:, ::2], distance_upper_bound=6.0)[0]
+        outer = on_outline(host, p)
+        useful = np.isfinite(far).any(1) | outer
+        before = np.setdiff1d(before, rows[outer])
+        dense = rows[np.argsort(-crowded(host, points[rows]))]
+        dense = dense[~np.isin(dense, before) & ~np.isin(dense, rows[useful])]
+        spare = np.r_[before.astype(int), dense][:lend]
+        still[np.isin(rows, spare)] = False
+        # Second hairs on the line itself would close the part.
+        still[on_part(host, p) | (abs(host.side(p[:, 0])) < 2.5)] = False
+        used = 0
     for turn in range(rounds + 1):
         p = points[rows, :k].astype(float)
         seen = thin_places(host, p, groom["radii"][rows, :k], spots)
@@ -320,22 +377,38 @@ def cover_bare(host, groom, rng, *, reach=40.0, depth=3.0, rounds=9, pull=8.0):
         shift -= (shift * n).sum(1, keepdims=True) * n
         length = np.linalg.norm(shift, axis=1, keepdims=True)
         shift *= np.minimum(1, pull / length.clip(1e-6))
-        window = np.exp(-0.5 * ((arc[r] - arc[r, at, None]) / 11) ** 2) * ease(
-            arc[r] / 7
-        )
+        # A second hair keeps beside its neighbor, a moved one returns.
+        off = arc[r] - arc[r, at, None]
+        size = np.where((off > 0) & bool(lend), 45.0, 11.0)
+        window = np.exp(-0.5 * (off / size) ** 2) * ease(arc[r] / 7)
         q0 = points[rows[r]].astype("f4")
         shift = relax_bends(q0, (window[..., None] * shift[:, None]).astype("f4"))
         still[r] = False
         r = rows[r]
+        if lend:
+            more = min(len(r), len(spare) - used)
+            into, source = spare[used : used + more], r[:more]
+            q0, shift, used = q0[:more], shift[:more], used + more
+            for value in groom.values():
+                # A constant shared by all hairs is one read-only row.
+                own = np.ndim(value) and len(value) == len(points)
+                if own and value.flags.writeable:
+                    value[into] = value[source]
+            r = into
         for part in (1.0, 0.6):
             q = q0 + part * shift
             q[:, 0] = q0[:, 0]
             good = (turns(q).max(1) < 14.9) & ~hairpins(q)
+            if lend:
+                good &= ~on_part(host, q[:, :k])
             i = np.flatnonzero(good)
             good[i] = ~host.bad(q[i], groom["radii"][r[i]], groom["host"][r[i]])
             points[r[good]] = q[good]
             r, q0, shift = r[~good], q0[~good], shift[~good]
-    return {"hairs": int((~still).sum()), "thin_mm2": [area[0], area[-1]]}
+        if lend and used == len(spare):
+            break
+    count = used if lend else int((~still).sum())
+    return {"hairs": count, "thin_mm2": [area[0], area[-1]]}
 
 
 def crown_dip(host, points, *, spread=0.4, bin_mm=3.0, layer=60):
@@ -618,3 +691,38 @@ def feather_front(host, groom, rng, *, count=200, reach=24.0, clump=5):
 def tangent(v, n):
     v = np.broadcast_to(np.asarray(v, float), n.shape)
     return v - (v * n).sum(-1, keepdims=True) * n
+
+
+def clear_part(host, groom, *, width=1.5, back=0.45):
+    """Move shafts off the part line where they lie across it.
+
+    Every shaft goes to the side on which it lies further on. The line stays
+    `width` mm open to each side, a third less at its two ends. The hindmost
+    `back` of the line, seen at a low angle, gets half as much again. Returns the
+    number of moved hairs and the rows that still lie on the line.
+    """
+    points = groom["points"]
+    keep = ~(groom["wisp"] | groom["fine"])
+    near = crown(host, points[:, 0]) & (abs(host.side(points[:, 0])) < 30)
+    rows = np.flatnonzero(keep & near)
+    p = points[rows].astype(float)
+    arc = np.c_[np.zeros(len(p)), distances(p).cumsum(1)]
+    side = host.side(p)
+    row = np.arange(len(p))
+    later = side[row, np.argmin(abs(arc - 16), axis=1)]
+    way = np.where(later >= 0, 1.0, -1.0)
+    first, last = host.part[0, 0], host.part[-1, 0]
+    u = ((p[..., 2] - first) / (last - first)).clip(0, 1)
+    wide = width * (1 - 0.35 * np.exp(-((u / 0.08) ** 2)))
+    wide *= 1 + 0.5 * ease((u - (1 - back)) / 0.15)
+    wide *= 1 - ease((u - 0.93) / 0.07)
+    low = host.v[host.t[host.cell >= 0]].min((0, 1))[1]
+    lies = (p[..., 1] < low + 60) & crown(host, p) & (arc < 40)
+    short = (wide - side * way[:, None]).clip(0, 6) * lies * ease(arc / 2.5)
+    short = gaussian_filter1d(short, 1.5, axis=1, mode="nearest")
+    move = np.zeros_like(p)
+    move[..., 0] = short * way[:, None]
+    some = short.max(1) > 0.05
+    moved = displace(groom, host, rows[some], move[some])
+    left = abs(host.side(points[rows])) < 0.6 * wide
+    return moved, rows[(left & lies & (u > 0.5)).any(1)]

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from curvilinear_groom.part_banks import (
+    clear_part,
     cover_bare,
     crossings,
     crown_dip,
@@ -13,6 +14,8 @@ from curvilinear_groom.part_banks import (
     feather_front,
     hold_banks,
     layer_roots,
+    on_outline,
+    on_part,
     open_part,
     root_locks,
     strays,
@@ -325,7 +328,8 @@ def test_routes_that_run_along_the_part_start_where_they_leave_it(way):
     np.testing.assert_allclose(q[:, -1], was[::2, -1], atol=1e-6)
 
 
-def test_thin_places_beside_the_part_are_covered_from_every_side():
+def with_a_hole():
+    """A head whose hair opens a hole beside the part, and its groom."""
     host = dome(1 / 150)
     rng = np.random.default_rng(21)
     n = 26000
@@ -350,7 +354,12 @@ def test_thin_places_beside_the_part_are_covered_from_every_side():
         "host": np.zeros(n, int),
         **{k: np.zeros(n, bool) for k in ("wisp", "fine", "extended")},
     }
-    before = groom["points"].copy()
+    return host, groom
+
+
+def test_thin_places_beside_the_part_are_covered_from_every_side():
+    host, groom = with_a_hole()
+    before, n = groom["points"].copy(), len(groom["points"])
     stats = cover_bare(host, groom, np.random.default_rng(2))
     q = groom["points"]
     np.testing.assert_array_equal(q[:, 0], before[:, 0])
@@ -359,3 +368,61 @@ def test_thin_places_beside_the_part_are_covered_from_every_side():
     moved = np.linalg.norm(q - before, axis=2).max(1)
     assert 20 < (moved > 0.1).sum() < 0.2 * n and moved.max() < 10
     assert not host.bad(q, groom["radii"], groom["host"]).any()
+
+
+def test_hair_from_dense_places_becomes_second_hair_beside_a_hole():
+    host, groom = with_a_hole()
+    before, n = groom["points"].copy(), len(groom["points"])
+    given = np.arange(40)
+    groom["absorbers"] = np.broadcast_to(np.eye(2, 3), (n, 2, 3))
+    stats = cover_bare(
+        host, groom, np.random.default_rng(2), lend=1500, before=given, rounds=6
+    )
+    q = groom["points"]
+    assert len(q) == n and 40 < stats["hairs"] <= 1500
+    assert stats["thin_mm2"][1] < 0.6 * stats["thin_mm2"][0]
+    changed = np.flatnonzero((q != before).any((1, 2)))
+    # Only lent hairs change, those named first are used first. The outline stays.
+    outer = on_outline(host, before.astype(float))
+    assert len(changed) <= stats["hairs"] and 0 < outer.sum() < n
+    assert np.isin(given[~outer[given]], changed).all() and not outer[changed].any()
+    # Each one leaves from a follicle that already had a hair.
+    old = {tuple(r) for r in before[:, 0]}
+    assert all(tuple(r) in old for r in q[changed, 0])
+    assert not host.bad(q, groom["radii"], groom["host"]).any()
+    # Hair beside the hole is needed there and stays.
+    beside = (abs(before[..., 0]) > 8) & (abs(before[..., 0]) < 14)
+    beside &= abs(before[..., 2] - 2) < 4.5
+    free = np.setdiff1d(changed, given)
+    assert len(free) > 100 and not beside[free].any()
+    # The part keeps its width.
+    assert not on_part(host, q[changed]).any()
+
+
+def test_shafts_leave_the_line_of_the_part_and_keep_their_roots():
+    host = dome()
+    rng = np.random.default_rng(4)
+    p = falling(3000, rng, rng.uniform(0.2, 2, 3000))
+    # Every fifth hair wanders over the line before it falls to its side.
+    side = np.where(np.arange(0, 3000, 5) % 2, 1.0, -1.0)[:, None]
+    over = np.sin(np.pi * np.linspace(0, 1, 60).clip(0, 0.4) / 0.4)
+    p[::5, :, 0] -= 7 * side * over
+    host.bad = lambda q, r, face: np.zeros(len(q), bool)
+    groom = {
+        "points": p.astype("f4"),
+        "radii": np.full((3000, 60), 0.04, "f4"),
+        "host": np.zeros(3000, int),
+        **{k: np.zeros(3000, bool) for k in ("wisp", "fine", "extended")},
+    }
+
+    def lying(points):
+        inner = points[:, 4:30]
+        return (abs(inner[..., 0]) < 0.6).any(1).sum()
+
+    before = groom["points"].copy()
+    moved, left = clear_part(host, groom)
+    q = groom["points"]
+    np.testing.assert_array_equal(q[:, 0], before[:, 0])
+    assert moved > 100 and lying(q) < 0.35 * lying(before)
+    # The rows named as left do lie beside the line.
+    assert len(left) and abs(q[left][..., 0]).min(1).max() < 2.5
