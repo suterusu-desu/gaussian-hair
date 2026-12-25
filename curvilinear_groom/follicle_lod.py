@@ -234,16 +234,19 @@ def materialize(data, host, scalp, indices, proposal, samples):
         data["root_uv"][dest] = np.einsum("ni,nij->nj", bary[ok], scalp.uv[face[ok]])
         fraction[j[ok]] = step
         pending = j[~ok]
-    if len(pending):
-        # A chart edge can bisect an admissible triangle. Keep the old
-        # certified triangle but give each rejected patch a distinct seat.
+    # A chart edge can bisect an admissible triangle, and a shaft can pass within
+    # microns of the skin. Keep the old certified triangle but give each rejected
+    # patch a distinct seat, or two copies of one hair would share a root.
+    for nudge in (2e-3, 5e-4, 1.2e-4):
+        if not len(pending):
+            break
         idx = indices[pending]
         b = data["bary"][idx].astype(float)
         x, y = samples[pending, :2].T
         g = np.stack((x, (1 - x) * y, (1 - x) * (1 - y)), axis=1)
         tri = host.v[host.t[data["host"][idx]]]
         delta = np.einsum("ij,ijk->ik", g - b, tri)
-        mix = np.minimum(0.15, 0.002 / np.linalg.norm(delta, axis=1).clip(0.001))
+        mix = np.minimum(0.15, nudge / np.linalg.norm(delta, axis=1).clip(0.001))
         weights = b + mix[:, None] * (g - b)
         root = np.einsum("ij,ijk->ik", weights, tri)
         paths = p[pending].copy()
@@ -264,6 +267,7 @@ def materialize(data, host, scalp, indices, proposal, samples):
         data["root_uv"][dest] = np.einsum(
             "ni,nij->nj", weights[ok], scalp.uv[data["host"][dest]]
         )
+        pending = pending[~ok]
     return fraction
 
 
@@ -341,7 +345,21 @@ def sample_distribution(source, model, optics, host, scalp, budget):
                 random[sl],
             )
         )
-    if len(np.unique(data["points"][:, 0], axis=0)) != budget:
+    fraction = np.concatenate(portion)
+    # Two copies of one hair can still share a root: every small shift was refused,
+    # or two of them round to the same number. The later copy is drawn once more.
+    for attempt in range(16):
+        first = np.unique(data["points"][:, 0], axis=0, return_index=True)[1]
+        copy = np.setdiff1d(np.arange(budget), first)
+        if not len(copy):
+            break
+        fresh = np.random.default_rng([int(model["random_seed"]), attempt])
+        sample = fresh.random((len(copy), random.shape[1]))
+        for k, value in data.items():
+            value[copy] = source[k][ids[copy]]
+        proposal = propose(source, host, ids[copy], sample, size, coeff, center)
+        fraction[copy] = materialize(data, host, scalp, copy, proposal, sample)
+    else:
         raise ValueError("Duplicate transported seats")
     data["sample_id"] = np.arange(budget, dtype="i4")
     data["patch"] = ids.astype("i4")
@@ -351,7 +369,7 @@ def sample_distribution(source, model, optics, host, scalp, budget):
         sphere_dir_to_uv(data["points"][:, 0] - center), dtype="f"
     )
     data["density"] = (field.density.numpy()[ids] / mass.mean()).astype("f")
-    data["step_fraction"] = np.concatenate(portion)
+    data["step_fraction"] = fraction
     apply_material(data, optics)
     moved = np.linalg.norm(data["points"][:, 0] - roots[ids], axis=1)
     return data, {

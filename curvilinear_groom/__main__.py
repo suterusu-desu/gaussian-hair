@@ -27,13 +27,21 @@ def main():
             "check",
             "export",
             "motion",
+            "plates",
+            "score",
+            "benchmark",
         ],
     )
     parser.add_argument("manifest")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument(
-        "--blender", help="Also create and reopen Blender and Alembic assets at export"
+        "--blender",
+        help="Blender executable. Required by plates and benchmark. Optional at export "
+        "and for run and rods, which then calibrate shading with a few traced views",
     )
+    parser.add_argument("--plates", default="plates", help="Folder of plates to score")
+    parser.add_argument("--truth", help="Known groom archive for benchmark")
+    parser.add_argument("--output", help="New job folder for benchmark")
     parser.add_argument(
         "--recipe", help="Training-view lock and arc annotations for refine"
     )
@@ -48,11 +56,23 @@ def main():
     args = parser.parse_args()
     if args.budgets is not None and args.stage != "lod":
         parser.error("--budgets applies to lod")
-    job = Pipeline(args.manifest, device=args.device)
+    job = Pipeline(args.manifest, device=args.device, blender=args.blender)
     folder = job.root / "refined" if args.refined else job.root
     if args.refined and args.stage not in ("export", "motion", "check"):
         parser.error("--refined applies to check, export and motion")
-    if args.stage == "refine":
+    if args.stage in ("plates", "benchmark") and not args.blender:
+        parser.error(f"{args.stage} requires --blender")
+    if args.stage == "benchmark":
+        from .known_hair import benchmark
+
+        if not args.truth or not args.output:
+            parser.error("benchmark requires --truth and --output")
+        benchmark(job, args.truth, args.output, args.blender)
+    elif args.stage == "plates":
+        job.plates(args.blender, folder=args.plates)
+    elif args.stage == "score":
+        job.score(args.plates)
+    elif args.stage == "refine":
         from .refine import refine
 
         if not args.recipe:

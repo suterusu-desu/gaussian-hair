@@ -33,6 +33,7 @@ TOOLS = {
     "check_clearance": "Recheck all physical radii and excluded seats.",
     "export_groom": "Check clearance and export bound geometry and line streams.",
     "render_plates": "Write depth-tested optical coverage beside held-out frames.",
+    "score_plates": "Score rendered plates against held-out photographs.",
 }
 JOB = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 
@@ -50,6 +51,8 @@ def schema(name):
             "maxItems": 16,
             "uniqueItems": True,
         }
+    if name == "score_plates":
+        properties["plates"] = {"type": "string", "pattern": JOB}
     return {
         "type": "object",
         "properties": properties,
@@ -211,6 +214,11 @@ def dispatch(root, name, args, *, device="cpu"):
         }
     if name == "render_plates":
         return plates(job)
+    if name == "score_plates":
+        folder = args.get("plates", "plates")
+        if not re.fullmatch(JOB, str(folder)) or reserved(folder):
+            raise ValueError("Invalid plates folder")
+        return job.score(folder)
     if name == "check_clearance":
         job.check()
         return json.loads((job.root / "check.json").read_text())

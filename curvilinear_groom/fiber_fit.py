@@ -40,11 +40,17 @@ def calibrate(groom, knots):
     # contrast. This operates on optical density, never on a lit pixel.
     warm = np.clip(1.3 * chroma[1], 0, 1)
     contrast = warm * np.log(red[1] / red[0]).clip(0, 1.4)
-    beta = np.full(3, 0.40 + 0.058 * warm)
-    s = np.linspace(0, 1, knots)
+    # Even light of second order cannot show a narrow highlight, so the pictures
+    # never argue for a smooth cuticle. Stay near measured human hair.
+    beta = np.full(3, 0.40 + 0.02 * warm)
+    # Knots of the lattice, see coordinates().
+    s = np.linspace(0, 1, knots) ** 2
     profile = np.stack([np.interp(s, [0, fade, 1], q) for q in (e, p, beta)], axis=-1)
     profile[:, :2] *= 1 - 0.22 * warm
     profile[:, 0] *= 1 + 1.3 * contrast / (1 + np.exp(4 * (s / fade - 0.8)))
+    # The first centimetres lie in the part, which level cameras hardly see. The
+    # fit leaves them at this prior, and unweathered roots are darkest there.
+    profile[:, 0] *= 1 + contrast * np.exp(-((s / (0.25 * fade)) ** 2))
     profile[:, 0] = np.minimum(profile[:, 0], 24)
     return profile.astype("f")
 
@@ -70,14 +76,19 @@ def concentration(prior, shift):
     eu, ph, beta = prior.unbind(-1)
     a, b, c = shift.tanh().unbind(-1)
     return torch.stack(
-        (eu * (0.38 * a).exp(), ph * (0.55 * b).exp(), beta + 0.105 * c), dim=-1
+        (eu * (0.38 * a).exp(), ph * (0.55 * b).exp(), beta + 0.035 * c), dim=-1
     )
 
 
 def coordinates(uv, arc):
-    """Equal-area scalp disk and root-to-tip arc in unit cube coordinates."""
+    """Equal-area scalp disk and root-to-tip arc in unit cube coordinates.
+
+    The square root spaces the knots closely near the root, where pigment and
+    launch change within a centimetre even on long hair.
+    """
+    along = arc.clamp(0, 1).sqrt()
     return torch.cat(
-        (uv[:, None, :].expand(-1, arc.shape[1], -1), arc[..., None]), dim=-1
+        (uv[:, None, :].expand(-1, arc.shape[1], -1), along[..., None]), dim=-1
     )
 
 
@@ -94,6 +105,19 @@ def sample_lattice(lattice, coord):
     return values[0, :, 0].permute(1, 2, 0)
 
 
+def pigment_reach(groom):
+    """Length that pigment is spread over, where the hair itself is shorter.
+
+    A baby hair is as dark as the first centimetres of its neighbors. Measured
+    once on the full groom, or it would change color between levels of detail.
+    """
+    length = np.linalg.norm(np.diff(groom["points"], axis=1), axis=2).sum(1)
+    own, long = groom["parent"], ~groom["fine"]
+    near = np.bincount(own[long], length[long], own.max() + 1)
+    near /= np.bincount(own[long], minlength=own.max() + 1).clip(1)
+    return np.where(long, 0, near[own]).astype("f")
+
+
 def apply_material(groom, model):
     """Evaluate the intrinsic field at each actual hair, on normalized arc.
 
@@ -105,13 +129,15 @@ def apply_material(groom, model):
     disk = sphere_dir_to_uv(p[:, 0] - model["center"]).astype("f")
     field = torch.as_tensor(model["lattice"], dtype=torch.float32, device="cpu")
     layers = np.empty((3, n, k), dtype=np.float16)
+    length = np.linalg.norm(np.diff(p, axis=1), axis=2).sum(1)
+    if "pigment_mm" in groom:
+        length = np.maximum(length, groom["pigment_mm"])
+    length = torch.from_numpy(length.astype("f")).clamp_min(1e-5)
     for first in range(0, n, 4096):
         sl = slice(first, first + 4096)
         q = torch.from_numpy(p[sl]).float()
         arc = F.pad(q.diff(dim=1).norm(dim=2).cumsum(1), (1, 0))
-        coord = coordinates(
-            torch.from_numpy(disk[sl]), arc / arc[:, -1:].clamp_min(1e-5)
-        )
+        coord = coordinates(torch.from_numpy(disk[sl]), arc / length[sl, None])
         sample = sample_lattice(field, coord)
         layers[:, sl] = sample.permute(2, 0, 1).numpy()
     if not np.isfinite(layers).all():
@@ -179,11 +205,17 @@ def photo_loss(render, camera):
     return (err * confidence).sum() / (3 * denom) + 0.76 * bias.square().mean()
 
 
-def regularization(shift, global_shift, light, progress):
+def regularization(shift, global_shift, light, progress, meter=None):
     lap = sum(shift.diff(dim=k).square().mean() for k in range(3))
     # During exposure calibration the material degrees of freedom are stiff.
     # Keep the spatial prior after warm-up to prevent view-specific patches.
-    neutral = light - light.mean(1, keepdim=True)
+    # A reading from bare skin replaces the assumption of even, neutral light.
+    guess = torch.zeros_like(light) if meter is None else meter
+    neutral = (light - guess) - (light - guess).mean(1, keepdim=True)
+    level = 0 if meter is None else 0.05 * (light[0] - meter[0]).square().mean()
+    if meter is not None:
+        # The hue was measured. Pigment has to explain the color of the hair.
+        level = level + 0.6 * neutral[0].square().mean()
     return (
         (1 + 4 * (1 - progress) ** 4)
         * (
@@ -191,8 +223,9 @@ def regularization(shift, global_shift, light, progress):
             + 0.006 * global_shift.square().mean()
             + 0.0025 * lap
         )
-        + 0.0012 * light[1:].square().mean()
+        + (0.0012 if meter is None else 0.004) * (light - guess)[1:].square().mean()
         + 0.036 * neutral.square().mean()
+        + level
     )
 
 
@@ -209,6 +242,7 @@ def fit_material(
     resolution=20,
     knots=9,
     random_seed=313,
+    meter=None,
 ):
     """Invert a low-frequency spatial field and one shared log-SH environment.
 
@@ -260,8 +294,13 @@ def fit_material(
     local = q.new_zeros((knots, resolution, resolution, 3), requires_grad=True)
     trend = q.new_zeros((knots, 1, 1, 3), requires_grad=True)
     light = q.new_zeros((9, 3))
-    light[0] = -1.1
-    light[2] = -0.45
+    if meter is None:
+        light[0] = -1.1
+        light[2] = -0.45
+        reading = None
+    else:
+        reading = send(meter)
+        light += reading
     light.requires_grad_()
     tau = send(depth)
     solver = torch.optim.Adam(
@@ -289,7 +328,7 @@ def fit_material(
             loss = photo_loss(rendered, photos[j]) / batch
             loss.backward()
             err = err + loss.detach()
-        reg = regularization(local, trend, light, progress)
+        reg = regularization(local, trend, light, progress, reading)
         torch.autograd.backward((optical, reg), (data.grad, torch.ones_like(reg)))
         for group, rate in zip(solver.param_groups, (0.031, 0.022, 0.054), strict=True):
             ramp = (

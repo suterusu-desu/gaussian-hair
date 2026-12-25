@@ -8,13 +8,19 @@ from pathlib import Path
 
 import numpy as np
 
+from .airy_layer import add_airy_layer, restore_airy, save_airy
 from .config import domain
 from .direct_fit import photograph
-from .fiber_fit import fit_material
+from .face_frame import gather_strays, hug_ears, match_outline, stagger_turns
+from .fiber_finish import Patterns, apply_finish, fit_finish
+from .fiber_fit import apply_material, fit_material, pigment_reach
 from .follicle_lod import design_count, sample_distribution
+from .light_meter import meter
 from .optical_depth import ScalpChart
+from .part_banks import cover_bare, crown_dip, open_banks, open_part
 from .path_flux import Host
 from .refine import load_curves, save_curves
+from .render_residual import residual, shift_pigment
 from .rod_fit import optimize_rods
 from .rod_geometry import (
     crown_contrast,
@@ -123,6 +129,11 @@ def regenerate(job, budgets=None):
     _, scalp = job.surface()
     _, host, _ = hosts(job, scalp)
     out, _ = sample_distribution(source, model, optics, host, scalp, max(budgets))
+    if "airy_sha256" in model:
+        if _digest(stage / "airy.npz") != model["airy_sha256"].item():
+            raise ValueError("Inconsistent transport model")
+        restore_airy(stage / "airy.npz", out)
+        apply_material(out, optics)
     return write_lods(job, out, int(model["source_count"]), budgets)
 
 
@@ -141,6 +152,7 @@ def reconstruct(
     hierarchy=None,
     optics=None,
     transport=None,
+    finish=None,
 ):
     """Recover guides and resynthesize every strand. Never read held-out photos."""
     if any(type(x) is not int for x in (count, target, batch, modes, stations)) or not (
@@ -177,6 +189,21 @@ def reconstruct(
         or set(transport) - {"steps", "resolution", "samples", "random_seed"}
     ):
         raise ValueError("Unknown scalp transport controls")
+    if finish is not None and (
+        not isinstance(finish, dict)
+        or set(finish)
+        - {
+            "steps",
+            "resolution",
+            "knots",
+            "weights",
+            "random_seed",
+            "lr",
+            "lock_lr",
+            "bias",
+        }
+    ):
+        raise ValueError("Unknown finishing controls")
     quadrature = design_count(count)
     if target > 2 * quadrature:
         raise ValueError("Requested output exceeds the supported quadrature")
@@ -194,6 +221,9 @@ def reconstruct(
     }
     head, host, body = hosts(job, scalp)
     probe = job._probe()
+    opened = 0
+    if np.median(distances(g["points"]).sum(1)) > 1.45 * head.width:
+        g, opened = open_part(head, g, np.random.default_rng(902))
     chart = ScalpChart.build(head, field, quantile=quantile)
     np.savez(stage / "chart.npz", **asdict(chart))
     solid = Solid(body.v, body.t, probe, 1.0, 10.0, resolution=256)
@@ -275,12 +305,24 @@ def reconstruct(
     settled = restored
     model["macro"] = hierarchy_state["macro"]
     np.savez(stage / "hierarchy.npz", points=settled, **hierarchy_state)
+    layered = 0
+    if long:
+        settled, g, seed, layered = open_banks(
+            host,
+            chart,
+            g,
+            seed,
+            settled,
+            np.random.default_rng(903),
+            copies=quadrature / count,
+        )
     out, stats = synthesize(
         host, scalp, chart, g, seed, model, settled, target=quadrature, views=subset(52)
     )
-    # The design measure is independent of the output budget. Save patch
-    # geometry before fitting any optical or scalp controls.
-    save_curves(stage / "quadrature.npz", out)
+    carriers = stats.pop("carriers")
+    mesh = job.mesh
+    reading = meter(subset(40), mesh["vertices"], mesh["triangles"])
+    out["pigment_mm"] = pigment_reach(out)
     intrinsic, lighting = fit_material(
         out,
         settled,
@@ -289,8 +331,44 @@ def reconstruct(
         views,
         device=job.device,
         batch=batch,
+        meter=None if reading is None else reading[0],
         **(optics or {}),
     )
+    lighting["skin_reading"] = None if reading is None else reading[1]
+    patterns = Patterns.build(
+        out, carriers, seed["normal"], chart.center, host.side(carriers[:, 0])
+    )
+    finish, traced = dict(finish or {}), None
+    blender = getattr(job, "blender", None)
+    if blender and "bias" not in finish:
+        # A few path traced views tell how the fast renderer differs.
+        traced = residual(job, blender, out, intrinsic)
+        finish["bias"] = traced["bias"]
+        intrinsic = shift_pigment(intrinsic, traced["pigment"])
+        apply_material(out, intrinsic)
+    shape, finishing = fit_finish(
+        out,
+        patterns,
+        intrinsic,
+        views,
+        chart.center,
+        device=job.device,
+        batch=batch,
+        **finish,
+    )
+    finishing["path_tracer"] = traced
+    finishing["applied"] = apply_finish(out, patterns, shape, host)
+    if long:
+        finishing["covered"] = cover_bare(host, out, np.random.default_rng(904))
+        finishing["hugged"] = hug_ears(out, host)
+        finishing["staggered"] = stagger_turns(out, host, np.random.default_rng(905))
+        finishing["gathered"] = gather_strays(out, host)
+        finishing["matched"] = match_outline(out, host, subset(64))
+    apply_material(out, intrinsic)
+    np.savez(stage / "finish.npz", **shape)
+    # The design measure is independent of the output budget. Save patch
+    # geometry before fitting any scalp controls.
+    save_curves(stage / "quadrature.npz", out)
     np.savez(stage / "optics.npz", **intrinsic)
     model, allocation = fit_distribution(
         out, head, chart, views, device=job.device, batch=batch, **(transport or {})
@@ -302,8 +380,16 @@ def reconstruct(
         quadrature_sha256=np.asarray(_digest(stage / "quadrature.npz")),
         optics_sha256=np.asarray(_digest(stage / "optics.npz")),
     )
-    np.savez(stage / "transport.npz", **model)
     out, draw = sample_distribution(out, model, intrinsic, host, scalp, target)
+    # Loose hair is judged against the strands outside the matte, which every
+    # fit above has to ignore.
+    airy = add_airy_layer(
+        out, host, subset(48), np.random.default_rng(1210), curly=not long
+    )
+    apply_material(out, intrinsic)
+    save_airy(stage / "airy.npz", out)
+    model["airy_sha256"] = np.asarray(_digest(stage / "airy.npz"))
+    np.savez(stage / "transport.npz", **model)
     save_curves(stage / "groom.npz", out)
     lods = write_lods(job, out, quadrature, budgets_for(target, None))
     counts = np.bincount(out["parent"])
@@ -323,11 +409,16 @@ def reconstruct(
         source="measured" if measured else "physical",
         reflectance=calibration,
         routes=len(g["points"]),
+        opened=opened,
+        layered=layered,
+        airy=airy,
+        crown_dip_mm=crown_dip(host, out["points"][out["airy"] == 0]) if long else None,
         drape=drape,
         fit=fit,
         packing=packing,
         hierarchy=wave,
         optics=lighting,
+        finish=finishing,
         transport=allocation,
         lods=lods,
         **stats,

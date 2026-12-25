@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from curvilinear_groom import follicle_lod
 from curvilinear_groom.follicle_lod import (
     design_count,
     progressive,
@@ -111,6 +112,54 @@ def test_multiple_draws_have_identical_seats_morphology_and_intrinsics():
         assert "roughness" in subset and "eumelanin" in subset
         for key in full:
             np.testing.assert_array_equal(full[key][:count], subset[key], err_msg=key)
+
+
+def test_hair_that_can_hardly_move_still_gets_seats_of_its_own():
+    """A shaft within a micron of the skin once put two copies on one root."""
+    args = plane()
+    data, host = args[0], args[3]
+    source = data["points"][:, 0].astype(float)
+    still = np.linalg.norm(source - source[13], axis=1) == 0
+
+    def bad(q, r, f):
+        gap = np.linalg.norm(q[:, 0, None] - source[None], axis=2)
+        near = gap.argmin(1)
+        return still[near] & (gap.min(1) > 1e-3)
+
+    host.bad = bad
+    full, _ = sample_distribution(*args, 54)
+    copies = np.flatnonzero(full["patch"] == 13)
+    assert len(copies) == 2 and (full["step_fraction"][copies] == 0).all()
+    moved = np.linalg.norm(full["points"][copies, 0] - source[13], axis=1)
+    assert (moved > 0).all() and moved.max() < 1e-3
+    assert len(np.unique(full["points"][:, 0], axis=0)) == 54
+
+
+def test_a_copy_that_lands_on_a_taken_seat_is_drawn_again(monkeypatch):
+    args = plane()
+    clean, _ = sample_distribution(*args, 54)
+    place, calls = follicle_lod.materialize, []
+
+    def clash(data, host, scalp, indices, proposal, samples):
+        fraction = place(data, host, scalp, indices, proposal, samples)
+        calls.append(indices.tolist())
+        if len(calls) == 1:
+            pair = np.flatnonzero(data["patch"] == 13)
+            data["points"][pair[1], 0] = data["points"][pair[0], 0]
+        return fraction
+
+    args[0]["patch"] = np.arange(27)
+    monkeypatch.setattr(follicle_lod, "materialize", clash)
+    full, report = sample_distribution(*args, 54)
+    late = np.flatnonzero(full["patch"] == 13)[1]
+    assert calls[1:] == [[late]] and report["distinct"] == 54
+    assert len(np.unique(full["points"][:, 0], axis=0)) == 54
+    # Nothing else changes, and the new seat lies in the patch of its hair.
+    rest = np.arange(54) != late
+    for key in ("points", "host", "bary", "step_fraction"):
+        np.testing.assert_array_equal(full[key][rest], clean[key][rest], err_msg=key)
+    source = args[0]["points"][13, 0]
+    assert 0 < np.linalg.norm(full["points"][late, 0] - source) < 1
 
 
 def test_yield_and_capacity_are_separate_controls():

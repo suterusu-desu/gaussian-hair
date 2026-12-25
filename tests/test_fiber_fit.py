@@ -153,3 +153,33 @@ def test_slope_correction_needs_consistent_backdrops(monkeypatch):
     assert (abs(proposed[:, -4, 0]) < abs(p[:, -4, 0])).all()
     v["rgb"] = np.random.default_rng(9).integers(0, 256, (100, 100, 3), dtype="u1")
     np.testing.assert_array_equal(crown_contrast(p, chart, [v] * 4, copies=10), p)
+
+
+def test_baby_hair_keeps_its_color_in_every_level_of_detail():
+    from curvilinear_groom.fiber_fit import pigment_reach
+
+    rng = np.random.default_rng(6)
+    n, k = 60, 12
+    root = rng.normal(size=(n, 3)) * (1, 0.3, 1) - (0, 4, 0)
+    root *= 90 / np.linalg.norm(root, axis=1, keepdims=True)
+    fine = np.arange(n) % 6 == 0
+    length = np.where(fine, 20, rng.uniform(100, 300, n))
+    groom = {
+        "points": root[:, None]
+        + np.linspace(0, 1, k)[None, :, None] * length[:, None, None] * (0, 1, 0),
+        "parent": np.arange(n) % 5,
+        "fine": fine,
+        "radii": np.full((n, k), 0.04, "f"),
+    }
+    groom["pigment_mm"] = pigment_reach(groom)
+    assert (groom["pigment_mm"][~fine] == 0).all()
+    assert groom["pigment_mm"][fine].min() > 100
+    lattice = np.zeros((9, 4, 4, 3), "f")
+    lattice[..., 0] = np.linspace(8, 1, 9)[:, None, None]
+    model = {"lattice": lattice, "center": np.zeros(3), "basis": np.eye(2, 3)}
+    part = {a: v[:23].copy() for a, v in groom.items()}
+    apply_material(groom, model)
+    apply_material(part, model)
+    np.testing.assert_array_equal(part["eumelanin"], groom["eumelanin"][:23])
+    # Dark to its tip, where a long hair has long faded.
+    assert groom["eumelanin"][fine, -1].min() > groom["eumelanin"][~fine, -1].max() + 2

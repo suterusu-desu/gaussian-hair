@@ -86,9 +86,10 @@ def native(folder, blender):
 
 
 class Pipeline:
-    def __init__(self, manifest, *, device="cpu"):
+    def __init__(self, manifest, *, device="cpu", blender=None):
         manifest = Path(manifest)
         self.device = device
+        self.blender = blender
         self.root = root = manifest.resolve().parent
         self.meta = m = json.loads(manifest.read_text("utf8"))
         if m.get("rods") is not None and m.get("direct") is not None:
@@ -562,6 +563,20 @@ class Pipeline:
         candidate.replace(source)
         copyfile(stage / "check.json", self.root / "check.json")
         save(self.root / "rods.json", report)
+
+    def plates(self, blender, *, folder="plates", samples=256, rows=None):
+        """Path trace the groom from the held-out cameras."""
+        from .known_hair import plates
+
+        return plates(self, blender, self.root / folder, samples=samples, rows=rows)
+
+    def score(self, folder="plates"):
+        """Compare rendered plates with the held-out photographs as an eye would."""
+        from .known_hair import score_plates
+
+        report = score_plates(self, self.root / folder)
+        save(self.root / "eye-score.json", report | {"manifest": self.tag})
+        return report
 
     def lod(self, budgets=None):
         """Resample the learned follicle measure at one or more budgets."""

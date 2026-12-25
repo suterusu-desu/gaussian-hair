@@ -4,9 +4,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from test_part_banks import dome
 
+from curvilinear_groom.part_banks import hold_banks
 from curvilinear_groom.pipeline import Pipeline
-from curvilinear_groom.rod_fringe import comb_part, curl_tips, gather_ends, seat_nearby
+from curvilinear_groom.rod_fringe import curl_tips, gather_ends, seat_nearby
 from curvilinear_groom.rod_geometry import fill_core
 from curvilinear_groom.rod_routes import measured_routes, reflectance
 from curvilinear_groom.rod_support import marginal_support
@@ -130,14 +132,10 @@ def test_part_and_fill_keep_original_endpoints_attached():
     p[:, :, 1] = -90 - np.linspace(0, 10, 64)
     p[:, :, 2] = np.linspace(-38, 30, 64)
     p[:, :, 0] = np.arange(8)[:, None] - 3.5
-    host = SimpleNamespace(
-        center=np.zeros(3),
-        width=166,
-        side=lambda p: p[..., 0],
-        part=np.array([[-44, 0], [36, 0]]),
-    )
+    host = dome()
+    host.width, host.part = 166, np.array([[-44, 0], [36, 0]])
     field = {"x": np.array([[0.0, -114.0, 0.0]]), "opacity": np.array([0.8])}
-    y = comb_part(host, chart(), p, np.random.default_rng(23))
+    y = hold_banks(host, p)
     z = fill_core(y, chart(), field)
     for q in (y, z):
         np.testing.assert_array_equal(q[:, 0], p[:, 0])
@@ -157,26 +155,6 @@ def test_isolated_curl_continuations_do_not_replace_the_sheet():
     np.testing.assert_array_equal(q[~active], p[~active])
     np.testing.assert_allclose(q[active, 0], p[active, 0])
     assert np.linalg.norm(q[active, -1], axis=-1).min() > 115
-
-
-def test_part_spacing_preserves_orientation_and_bounded_reach():
-    from curvilinear_groom.rod_fringe import part_spacing
-
-    host = SimpleNamespace(
-        part=np.array([[0.0, 1.0], [93.0, -2.0]]),
-        center=np.zeros(3),
-        side=lambda r: r[:, 0],
-    )
-    z = np.r_[np.linspace(6, 20, 60), np.linspace(22, 90, 20)]
-    p = np.column_stack((np.ones(len(z)), np.full(len(z), -64.0), z))
-    a = part_spacing(host, p)
-    assert abs(a).max() <= 9 and np.median(a) > 1
-    assert np.all(np.diff(z + a) >= 0)
-    mirrored = p * [-1, 1, 1]
-    other = np.vstack((p, mirrored[::-2], p * [10, 1, 1]))
-    d = part_spacing(host, other)
-    np.testing.assert_array_equal(a, d[: len(a)])
-    assert not d[-len(a) :].any()
 
 
 def test_tip_contributions_ignore_occluded_photograph_areas():

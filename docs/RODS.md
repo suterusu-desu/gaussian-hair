@@ -130,7 +130,9 @@ to one and compare runs with the same device and software versions.
    geometry. Six escape probabilities give an effective optical depth.
    Invert one order-two log-radiance environment jointly with a trilinear
    scalp-disk and normalized-arc field of two pigment concentrations and
-   cuticle roughness. Every camera uses the same material and environment.
+   cuticle roughness. Every camera uses the same material and environment. An
+   environment of second order cannot show a narrow highlight, so roughness
+   stays within 0.035 of a prior typical for human hair.
    The CUDA tile backend evaluates surface reflection, forward transmission
    and internally reflected transmission before binning. Those rays use
    different cone spreads and half-angle shifts. Ordered transmittance
@@ -166,6 +168,206 @@ Only the intrinsic quantities follow the fibers into `groom.npz`.
   and longitudinal roughness, IOR 1.55. Legacy RGB anchors are still
   exported for readers without a physical shader. No probe radiance,
   visibility or scalp color is needed to shade an inverted groom.
+
+### Reading the light from skin
+
+Pigment and light are ambiguous when only hair is observed. Dark roots can
+be explained by dark pigment or by a studio without a top light. Bare skin
+on the registered head resolves this. `light_meter` samples the photographs
+at visible skin points, takes the median over all cameras that see each
+point and divides by a common skin albedo. The median tolerates video that
+drifts between frames, and eyes, brows and shine are rejected as outliers. Skin
+gives the level and direction of the light, a gray backdrop its hue. The
+second-order fit becomes the prior and the starting point of the joint
+inversion. `rods.json` records `optics.skin_reading`. With too little skin in
+view the neutral prior remains.
+
+## Open part
+
+Measured routes near a part do not know on which side they are rooted. A
+quarter to a third of them can start on the wrong side and cross it. For long
+hair `part_banks` finds where each route crosses the measured line and moves
+its root there, onto the side to which it already falls. A route that follows
+the line before it falls has overshot its follicle and is rooted next to the
+place where it leaves the line, at the latest near the whorl.
+
+After the image fit, a shaft that drifted back over the line is given a few
+millimetres of room. This ends well before the highest point of the crown, so
+the hair behind the part closes over the head in one dome. `rods.json` reports
+`crown_dip_mm`, the depth of the deepest valley in the outline from the front.
+Shafts then slide a little along the part until no wide streak stays bare.
+
+A photograph shows every visible hair starting at the line, so traced roots
+pile up there, twenty times denser than hair grows. That looks like a sewn
+weft. On a real head only the top layer grows beside the part, and what lies
+below it is rooted farther out, under that layer. `layer_roots` goes through
+the shafts from the top down. Each one starts at the first place along its own
+path where the scalp still has room. Beside the part, hair then leaves the skin
+in separate raised locks with gaps between them. The seats alternate along a
+narrow, soft zigzag. The first rows at the forehead thin out, and small groups
+of baby hairs fan out from the end of the part. Baby hairs take the pigment of
+the first centimetres of their neighbors, not that of their tips. Level cameras
+hardly see the first two centimetres of a shaft, so the pigment fit leaves them
+at a prior that darkens warm hair toward the root. No strand is combed over the
+line to hide it. `rods.json` reports `opened`, `layered` and `root_locks`.
+
+The finish below gathers hairs into locks, which can open a hole beside the
+part. `cover_bare` measures how much hair lies over the scalp from above and
+from four tilted directions. Where the thinnest one shows the skin, it draws
+hairs from well covered neighbors across, each one once and by at most 8 mm.
+`finish.covered` lists the hairs and the thin area before and after.
+
+## Finishing the fibers that are seen
+
+The coupled rods are guides about 3 mm apart. Fibers copied around a guide at a
+fraction of a millimetre look like combed wire, however well the guides
+fit. `fiber_finish` therefore renders all finished fibers and fits how they
+differ from their guide. Two things are learned.
+
+The first is a path correction for every lock. Guides that run together form
+locks of varied size, never across the part. A lock may bend its path by up to
+15 mm with nine smooth control points, and does not move at its root. The
+gradient comes from strand directions and the outline in the pictures.
+
+The second is a set of gains, smooth over the scalp and along the strand, for
+eight frozen displacement patterns:
+
+| Pattern | Effect |
+| --- | --- |
+| `blend` | Fill between neighboring guides on the same side of the part |
+| `width` | Open or close the bundle around a guide |
+| `swing` | Restore the waves of the guides that averaging has flattened |
+| `gather` | Draw the fibers toward the middle of their lock |
+| `curl` | Give each lock a loose spiral, wider toward the tip, at the wavelength seen in the pictures |
+| `wave` | Let single fibers leave their lock, most of them hardly at all |
+| `lift` | Raise a few fibers away from the head |
+| `hook` | Curl small locks away from the head where the photographs show it |
+
+The field cannot displace single hairs or paint a view.
+
+Guides follow the surface of the hair, so no gain can produce the curls that
+stand off the outline. `loose_locks` proposes 44 outward hooks for every group
+of about seven guides, sized by the waves of that hair. Half of them also trim
+the lock by up to about half a wave, since a curl often ends in a shorter layer
+above the fitted tips. A hook is kept when it covers hair that the pictures
+show against the backdrop and the render still misses. A hook that crosses
+plain backdrop in other views is dropped, as in carving a visual hull. So is
+one that would lie across the photographed strands where other views see it in
+front of the hair. A hooked lock closes toward its tip and the other patterns
+fade along it, or they would undo the hook and fray it. At most 40 % of these
+small locks may hook. Fewer than 24 views cannot decide this and give no hooks.
+`rods.json` reports `hooked_locks`.
+
+Overlap is compared directly inside the outline. Outside it, single loose hairs
+never match pixel by pixel, so only their local amount counts. The solid
+outline of each picture itself, head included, is the start of that zone, so a
+wider head of hair does not pass for loose hair. Amounts are pooled over about
+two centimetres and compared as ratios. Compared more finely, a bare outline
+would score better than the right number of curls beside their place. The
+opacity of loose hair is read from linear light: a pixel half covered by dark
+hair loses half its light, but only about a quarter of its display value.
+
+The frames of a generated or handheld video disagree about the outline by
+several pixels, and the settled guides already balance that. The finish may
+loosen the hair, but solid hair must stay within the photographed outline of
+every training view plus 90 % of the excess that the guides had there. Only the
+paths of whole locks answer for this, so the amount of loose hair stays free.
+Averaged over about 12 px along the outline, curls that cross it either way
+cancel out, and hair of less than 20 % coverage does not count.
+
+Fine texture is compared through statistics, since no photograph shows where a
+single fiber lies. Local means over 12 px compare contrast in five bands,
+direction variety and the 2–22 mm halo. The direction of single locks is
+compared over 4 px where the photograph shows one clearly. Highlights can
+imitate a direction, so the mean direction of the visible hairs themselves is
+compared as well, with the evidence that placed the guides. Video is softer
+than a render. Its blur is measured on hard edges that are not hair and applied
+to the render first.
+
+Afterwards the shape is applied under the usual checks. A turn that would be
+too sharp is spread over its neighbors, and only what remains fades around that
+station. `applied.reached` is the share of the fitted motion that survives.
+Motion toward the skin is turned aside. A fiber that still fails takes a
+shorter step, or none.
+
+`rods.finish` accepts `steps`, `resolution` (scalp sites, default 12), `knots`
+(along the strand, default 7), `weights` (seven loss weights), `hold` (against
+a wider outline), `lr`, `lock_lr`, `random_seed` and `bias`. The state is saved
+in `rods/finish.npz`.
+
+The rasterizer has no true shadows between single fibers. With `--blender`,
+`render_residual` path traces 12 training cameras under the fitted light before
+the fit. It compares the same statistics in both renderers and corrects the
+contrast of the rasterizer by band. The same pictures are compared with the
+photographs. Their color difference gives one root-to-tip correction for both
+pigments, five knots each, solved robustly so single drifting frames count
+little. A free exposure takes the common error, so brightness is not mistaken
+for pigment. `rods.json` records everything under `finish.path_tracer`. Without
+Blender the fit runs uncorrected.
+
+## Loose hair around the outline
+
+A matte turns thin hair in front of a bright backdrop into nothing. A fit to it
+combs the outline flat, and an outline score counts every real wisp as an
+error. The photographs still show these hairs, as pixels a little darker than
+the backdrop beside them. `airy_layer` runs last and is judged by that
+darkening alone. It replaces a few dense hairs, so the count stays the same:
+
+- **Crescents**: 6 to 15 hairs of one lock leave the surface together, curl
+  away in an open arc, broad at first, and close into a point. About 60 to 100
+  of them for curly hair, up to 60 flatter ones for long hair.
+- **Flyaways**: 1,500 to 2,500 single hairs of 16 to 22 µm radius rise 6 to
+  21 mm off the surface in one long, even arc.
+- **Sweeps**: 6 to 14 hairs of a lock that frames the face, only for combed long
+  hair. Most hang a little below their lock across cheek and ear and return to
+  it in a wide arc. The others do not turn down behind the ear with it but run
+  on, fall and close into a point.
+
+A few hundred hairs draw the outline of combed hair. Where a loose hair belongs
+to one of their locks, `lend` turns a hidden hair rooted next to it into the
+loose one instead (`airy.lent`), and the outline keeps its density.
+
+Several candidates are tried for each place. Their shadows in 48 training views
+are compared with the darkness that is still missing, in rounds. The comparison
+is relative, because the few hairs far out are as visible as the many close to
+the outline, and local over a few millimetres, because a loose hair is never in
+the same place in two frames of a turntable. Sweeps are also compared with thin
+dark lines on bare skin near the hair, without the edges of the face. There,
+hair behind the head does not count as seen. Crescents may bend by up to 25° per
+station. The dense hair keeps its own limits.
+
+`groom.npz` marks them in `airy`: 0 dense, 1 crescent, 2 flyaway, 3 sweep. Outline
+and width checks should use the dense hair. `rods/airy.npz` stores the replaced
+hairs, so every detail level gets the same ones.
+
+## Combed hair beside the face
+
+Four steps in `face_frame` settle the dense long hair before the loose hair is
+added. Each one moves finished hairs smoothly and keeps their limits.
+
+`hug_ears` lays the locks in front of the ear onto it. The views see little of
+the space below a lock that passes the ear, so a fit leaves the lock there as a
+ledge over a hollow. The ear is found as the part of the skin that stands out
+sideways by itself. Half the distance between the skin and the locks in front of
+it is taken away, which keeps their order. A hair that forms the outline from the
+front stays as a whole. `finish.hugged` counts the moved hairs.
+
+`stagger_turns` loosens the hair where it drops behind the ear. Fitted locks tend
+to turn there along one line, like the edge of a board. Two thirds of them now
+turn up to about 15 mm earlier, and light gets through the outer turn. Hair that
+forms the outline from the front stays. `finish.staggered` counts the moved hairs.
+
+`gather_strays` gives a dense hair that hangs away from all others the path of a
+neighbor (`finish.gathered`). Loose hair comes from the photographs only.
+
+Finishing also moves the outline over the head by a few millimetres either way.
+`match_outline` compares it with the photographs along the outline of every front
+view and brings the outer hair back by at most 6 mm, in broad changes first and
+finer ones after. How dark hair looks at its edge depends on the light, so that
+is read from the photograph as well. Hair beside the part stays where it is, so
+the crown gets no notch. Frames of a turntable can disagree by millimetres, so
+views from behind do not count.
+`finish.matched` gives the moved hairs and the mean distance before and after.
 
 ## Continuous scalp allocation and sampling
 
@@ -280,6 +482,31 @@ length and sample index. A curl returning into the crown loses that allowance.
   rejection and progressive sampling change the final number per guide.
   Sparse draws can retain only a single representative.
 
+## Scores that follow the eye
+
+Overlap and direction error do not notice hair that looks like wire or a
+helmet. `eye_scores` measures what gives it away. `contrast` is local
+log-luminance energy in four bands, `variety` is the local spread of strand
+directions, `halo` is the soft area 2–22 mm outside the opaque shape and
+`profile` is the gap and roughness of the outline in side views. The
+distance is the mean log ratio to the photograph, zero being identical.
+
+```sh
+curvilinear-groom plates capture.json --blender blender
+curvilinear-groom score capture.json
+curvilinear-groom benchmark capture.json --truth known.npz --output ../known --blender blender --device cuda
+```
+
+`score` compares plates named by camera with the held-out photographs. Light
+and skin color affect the result, so compare grooms under the same light.
+
+`benchmark` answers a question no photograph can. It path traces a known
+groom from the calibrated cameras, rebuilds it from those images alone and
+compares strands in space. Precision, recall and their harmonic mean count
+points within 2 mm and 20°, 3 mm and 30°, and 4 mm and 40°. Use a truth from
+another tool, otherwise the benchmark only shows that a method agrees with
+itself.
+
 ## Receipts and limitations
 
 The stage keeps its input at `rods/seed.npz`. It writes the optical chart,
@@ -296,6 +523,7 @@ fits. See `rods.json` for per-level losses and separate camera visits.
 section widths in mm, phase map, dense positions and fitted coefficients.
 In `groom.npz` the per-fiber arrays `parent` and `macro` index the microguide
 and macro ribbon. The `fine` and `extended` arrays are boolean per-fiber labels.
+`airy` is a small integer label: 0 dense, 1 crescent, 2 flyaway, 3 sweep.
 Inspect the reflective anchors, training visits and packing residuals in
 `rods.json`, and the continuous segment tests in `check.json`.
 

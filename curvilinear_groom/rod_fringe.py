@@ -5,7 +5,7 @@ from scipy.spatial import cKDTree
 
 from .optical_depth import ease, unit
 from .raycast import cast
-from .rod_geometry import distances, respace, smooth, upsample
+from .rod_geometry import respace, smooth, upsample
 
 
 def tangent_plane(a, n):
@@ -38,7 +38,6 @@ def fringe_geometry(host, chart, rng, count, stations, *, curly):
         weight += 3.5 * (flank & front) * ease((12 - gap) / 8)
     else:
         weight = rim * (0.055 + proximity**2)
-        weight += 1.25 * ease((6 - side) / 3) * ease((53 - gap) / 15) * front
     weight *= host.area
     if not count or weight.sum() <= 0:
         return None
@@ -65,13 +64,11 @@ def fringe_geometry(host, chart, rng, count, stations, *, curly):
     depth = np.linalg.norm(root - center, axis=1)
     temple = ease((abs(root[:, 0] - host.center[0]) / host.width - 0.32) / 0.15)
     under = depth > 7
-    # A minority bridge the seam below the top sheet instead of tracing a line.
-    across = (
-        under
-        & (rng.random(count) < (0.72 if curly else 0.64))
-        & (abs(host.side(root)) < 14)
-    )
-    along[across] *= -1
+    if curly:
+        # A broken, curly part closes with short hairs below the top sheet. A
+        # combed part stays open and each bank keeps its own undergrowth.
+        across = under & (rng.random(count) < 0.72) & (abs(host.side(root)) < 14)
+        along[across] *= -1
     low = rng.uniform(12, 26, count) + 9 * temple
     length = np.where(under, rng.uniform(18, 39, count), low)
     if curly:
@@ -84,8 +81,9 @@ def fringe_geometry(host, chart, rng, count, stations, *, curly):
         # Feather the front opening with a few flyaways curving out onto
         # the brow and away from the square growth boundary.
         veil = ease((8 - depth) / 6) * ease((26 - abs(host.side(root))) / 16)
-        veil *= rng.random(count) < 0.62
-        length += 4 * veil
+        veil *= rng.random(count) < 0.78
+        # Stagger the baby hairs so the opening thins out instead of ending.
+        length += (rng.uniform(-6, 9, count) + 2) * veil
         out += rng.uniform(0.65, 1.25, count) * veil
         turn -= 0.78 * veil
     if curly:
@@ -158,72 +156,6 @@ def curl_tips(host, chart, p, rng, *, views=None, copies=15, curly=True, details
     return plan.mode != 0, plan.points, plan.share
 
 
-def comb_part(host, chart, path, rng):
-    """Route high axial paths into banks, leaving a low open part trough.
-
-    Use the shaft's downstream side. A strand above the part is not evidence
-    of a follicle directly below it. Fade the constraint at the whorl.
-    """
-    from scipy.ndimage import gaussian_filter1d
-
-    p = path.astype("f", copy=True)
-    rel = p - host.center
-    side = host.side(p)
-    bank = (rel[:, :, 1] < -0.2 * host.width) & (abs(side) < 24)
-    use = np.flatnonzero(bank.any(1))
-    if not len(use):
-        return p
-    q = p[use]
-    s = side[use]
-    arc = np.c_[np.zeros(len(q)), distances(q).cumsum(1)]
-    r, tau, ceiling, _ = np.moveaxis(chart.sample(q), -1, 0)
-    h = np.linalg.norm(rel[use], axis=2) - r
-    # Choose a continuous side across an unsupported axial run.
-    anchor = (arc < 34).sum(1).clip(1, q.shape[1] - 1)
-    sign = np.where(s[np.arange(len(q)), anchor] > 0, 1.0, -1.0)[:, None]
-    sign = np.where(abs(s) > 12, np.sign(s), sign)
-    end = host.part[-1, 0]
-    length = max(end - host.part[0, 0], 1.0)
-    fade = ease((end - q[:, :, 2]) / (0.50 * length))
-    fade *= 1 - 0.58 * ease((tau / chart.reference - 0.17) / 0.47)
-    fade *= ease((-rel[use, :, 1] / host.width - 0.24) / 0.24)
-    fade *= ease((30 - abs(s)) / 20)
-    room = rng.uniform(0.64, 1.14, (len(q), 1)) * np.minimum(19, h.clip(0))
-    delta = (room - s * sign).clip(0, 13) * sign
-    # Low roots stay near the measured sheet. Tall strands arch outwards
-    # into the nearest lock instead of following a raised line along the part.
-    move = np.zeros_like(q)
-    move[:, :, 0] = delta * 0.79
-    excess = (h - 3.4 - 0.75 * abs(s + 0.43 * move[:, :, 0])).clip(0, 18)
-    move -= (1.04 * excess)[:, :, None] * unit(rel[use])
-    # Broad terminal whorl. Where extinction recovers, interpolate to a
-    # local field-derived crest instead of carrying the trough backwards.
-    normal = unit(rel[use])
-    sector = ease((q[:, :, 2] - host.center[2] + 12) / 33)
-    sector *= ease((0.34 * host.width - abs(s)) / (0.21 * host.width))
-    sector *= ease((-rel[use, :, 1] / host.width - 0.27) / 0.22)
-    top = gaussian_filter1d(ceiling, 3.4, axis=1)
-    shift = (0.96 * top - h).clip(-7, 5)
-    crest = (sector * (1 - fade) * shift * ease(h / 11))[:, :, None] * normal
-    support = ease(arc / 13)
-    total = move * fade[..., None] + crest
-    bias = gaussian_filter1d(total * support[..., None], 3.4, axis=1)
-    p[use] += bias * support[..., None]
-    # Low loft where the shaft would track the axis of the part. A
-    # smoothly varying clearance keeps the terminal whorl intact.
-    q = p[use]
-    h = np.linalg.norm(q - host.center, axis=2) - chart.sample(q)[:, :, 0]
-    lateral = abs(host.side(q))
-    across = abs(unit(np.gradient(q, axis=1))[:, :, 0])
-    flat = ease((11 - lateral) / 9) * (1 - ease((across - 0.28) / 0.52))
-    flat *= ease((end - q[:, :, 2]) / (0.29 * length)) * ease(
-        (-rel[use, :, 1] / host.width - 0.25) / 0.2
-    )
-    low = (h - 2.7 - 0.46 * lateral).clip(0, 10) * flat * support
-    p[use] -= (gaussian_filter1d(low, 2.85, axis=1) * support)[..., None] * normal
-    return p
-
-
 def gather_ends(points, rng):
     """Gather nearby like-directed free falls through their last turn.
 
@@ -261,36 +193,3 @@ def gather_ends(points, rng):
     y = points.copy()
     y[:, -len(w) :] += offset * gain[None, :, None]
     return y
-
-
-def part_spacing(host, roots):
-    """Disperse local root piles along an irregular center part.
-
-    Diffuse the empirical one-dimensional root count. Pair the cumulative
-    distributions monotonically and limit the correction to one launch arc.
-    This leaves the two sides of the measured part independent.
-    """
-    from scipy.ndimage import gaussian_filter1d
-
-    start, stop = host.part[[0, -1], 0]
-    span = stop - start
-    x = roots[:, 2]
-    side = host.side(roots)
-    active = (
-        (abs(side) < 7) & (roots[:, 1] < host.center[1]) & (x >= start) & (x <= stop)
-    )
-    delta = np.zeros(len(x))
-    if span < 16 or active.sum() < 4:
-        return delta
-    bins = np.linspace(start, stop, 1 + round(span))
-    for bank in (side < 0, side >= 0):
-        take = active & bank
-        if take.sum() < 4:
-            continue
-        counts = np.histogram(x[take], bins)[0]
-        broad = gaussian_filter1d(counts.astype(float), min(14, span / 6))
-        before = np.r_[0, counts.cumsum()]
-        after = np.r_[0, (0.65 * broad + 0.35 * broad.mean()).cumsum()]
-        offset = np.interp(np.interp(x[take], bins, before), after, bins) - x[take]
-        delta[take] = offset.clip(-9, 9) * ease((7 - abs(side[take])) / 3)
-    return delta

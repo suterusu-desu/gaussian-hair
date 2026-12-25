@@ -5,8 +5,9 @@ from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 
 from .fiber_families import hairpins, transport_offset
 from .optical_depth import ease, unit
+from .part_banks import feather_front, root_locks, zigzag
 from .raycast import cast
-from .rod_fringe import comb_part, curl_tips, fringe_geometry, gather_ends, seat_nearby
+from .rod_fringe import curl_tips, fringe_geometry, gather_ends, seat_nearby
 from .rod_geometry import bend_admissible, distances, respace, smooth, turns, upsample
 from .rod_halo import choose_singles, peel, release_families
 from .strand_binding import triangle_feet
@@ -93,7 +94,7 @@ def frames(host, seed, model, settled):
     }
 
 
-def follicles(host, g, ids, rng, scale, depart, curly, spacing=None):
+def follicles(host, g, ids, rng, scale, depart, curly):
     old = g["host"][ids]
     x = g["points"][ids, 0]
     n = host.normals(old)
@@ -104,16 +105,10 @@ def follicles(host, g, ids, rng, scale, depart, curly, spacing=None):
         & (x[:, 1] < host.center[1])
         & (x[:, 2] < host.part[-1, 0])
     )
-    # Spread roots along the part to avoid periodically exposed tufts.
-    shift[bank, 2] *= 2.6
+    if curly:
+        # Spread roots along the part to avoid periodically exposed tufts.
+        shift[bank, 2] *= 2.6
     aim = x + unit(shift) * scale[:, None] * np.sqrt(rng.random((len(ids), 1)))
-    if spacing is not None:
-        axial = unit(np.array([0.0, 0.0, 1.0]) - n[:, 2:] * n)
-        # Keep an uneven mixture of old and new seats, with a fixed
-        # transition at the start of the part near the forehead.
-        blend = ease((x[:, 2] - host.part[0, 0] - 1.5) / 12)
-        blend *= (0.5 + 0.5 * np.tanh(shift[:, 0])) * 1.18
-        aim += axial * (spacing * blend)[:, None]
     switch = bank & (host.side(aim) * host.side(x) < 0)
     aim[switch, 0] = x[switch, 0]
     # Opposing proximal directions can excavate a gap even on a densely
@@ -133,20 +128,22 @@ def follicles(host, g, ids, rng, scale, depart, curly, spacing=None):
     target = 0.18 + depth * 0.64
     desired = np.maximum(0.12, target + rng.normal(size=len(x)) * 0.85)
     if not curly:
-        # Irregularly interlace near-bank seats. Opposite starts are
-        # individual roots within 2.75 mm, never whole clumps or long
-        # free bridges across the crown.
-        desired = abs(0.15 + 0.78 * depth + rng.normal(size=len(x)) * 1.06)
-        front = ease((host.part[0, 0] + 47 - aim[:, 2]) / 18)
-        cross = (desired < 2.75) & (rng.random(len(x)) < 0.055 + 0.087 * front)
-        desired[cross] *= -0.73
+        # A part is a soft zone two or three millimeters wide that wanders with
+        # the line. Roots keep their density up to its ragged edge.
+        seam = seam + zigzag(host, aim[:, 2], np.random.default_rng(1207))
+        gap = 0.1 + 1.5 * rng.beta(1.2, 2.4, len(x))
+        desired = gap + abs(side * (aim[:, 0] - seam) - gap)
+        # Single hairs start just past the line and shade the skin. With many more
+        # the two banks would mix, and the part would close again.
+        cross = (desired < 3) & (rng.random(len(x)) < 0.13)
+        desired[cross] = -1.3 * rng.random(cross.sum())
     aim[fan, 0] = (seam + side * desired)[fan]
     aim -= ((aim - x) * n).sum(1, keepdims=True) * n
     face, bary, t = cast(host.scene, aim + 2 * n, -n)
     ok = (
         (face >= 0)
         & (host.cell[face] >= 0)
-        & (abs(t - 2) < (1.1 if spacing is not None else 0.45))
+        & (abs(t - 2) < 0.45)
         & (bary >= 0).all(1)
         & ((host.normals(face) * n).sum(1) > 0.90)
     )
@@ -200,7 +197,6 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
         2.25 + 2.5 * (1 - seed["feather"][owners]),
         depart,
         frame["curly"],
-        frame["spacing"][owners] if "spacing" in frame else None,
     )
     feather = chart.feather(root)
     # Independent control offsets in the transported cross-section. Short
@@ -258,31 +254,14 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     move = move * blend[..., None] + (root.astype("f") - p[:, 0])[:, None] * (
         1 - blend[..., None]
     )
-    if "spacing" in frame:
-        # Carry an along-part displacement into the neighboring shaft.
-        # Pulling just the first station would make the guide double back.
-        along = root.astype("f") - p[:, 0]
-        along[:, 0] = 0
-        follow = ease(arc / 13) * (1 - ease((arc - 13) / 23))
-        move += (follow * fan[:, None])[..., None] * along[:, None]
-    if fan.any():
+    if frame["curly"] and fan.any():
         normal = host.normals(face[fan])
         side = np.sign(host.side(depart[fan]))
         forward = depart[fan] - root[fan]
-        if "spacing" in frame:
-            forward += 0.84 * along[fan]
         forward[:, 0] = side * np.maximum(abs(forward[:, 0]), 8.0)
         forward[:, 2] = 0.55 * forward[:, 2] + rng.normal(0, 2.75, len(side))
-        if "spacing" in frame:
-            corner = ease((host.part[0, 0] + 20 - root[fan, 2]) / 16)
-            forward[:, 2] += 9 * corner
         forward -= (forward * normal).sum(1, keepdims=True) * normal
         theta = np.deg2rad(rng.uniform(17, 26, len(side)))[:, None]
-        if not frame["curly"]:
-            crossed = host.side(root[fan]) * side < 0
-            theta[crossed] = np.deg2rad(rng.uniform(18, 33, (crossed.sum(), 1)))
-        if "spacing" in frame:
-            theta += np.deg2rad(5 * corner[:, None])
         tangent = unit(forward) * np.cos(theta) + normal * np.sin(theta)
         s = arc[fan]
         launch = root[fan, None] + s[..., None] * tangent[:, None]
@@ -294,10 +273,6 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     spread_lift = gaussian_filter1d(maximum_filter1d(lift, 5, axis=1), 1.2, axis=1)
     move += n * (spread_lift * ease(arc / 3))[..., None]
     points = smooth(p + move, 0.85)
-    if "spacing" in frame and fan.any():
-        rough = fan & (turns(points[:, : min(k, 26)]).max(1) > 14)
-        if rough.any():
-            points[rough] = fair(points[rough], ceiling=12.5)
     points[:, 0] = root
     # No subsequent smoothing after the final radius-aware tests.
     colors = palette(g, model, ids, owners, rng, feather, wisp, k)
@@ -406,14 +381,9 @@ def synthesize(
     accent_rng = np.random.default_rng(random_seed + 1)
     curly = np.median(distances(settled).sum(1)) < 1.45 * host.width
     if not curly:
-        settled = comb_part(host, chart, settled, accent_rng)
         settled = gather_ends(settled, np.random.default_rng(554))
     frame = frames(host, seed, model, settled)
     frame["curly"] = curly
-    if not curly:
-        from .rod_fringe import part_spacing
-
-        frame["spacing"] = part_spacing(host, g["points"][seed["ids"], 0])
     plan = curl_tips(
         host,
         chart,
@@ -491,7 +461,16 @@ def synthesize(
 
         support *= marginal_support(frame["p"], views, target / count)[parent[order]]
     seam = abs(host.side(frame["p"][:, 0]))
-    support *= 1 + 0.35 * ease((6 - seam[parent[order]]) / 5)
+    if curly:
+        support *= 1 + 0.35 * ease((6 - seam[parent[order]]) / 5)
+    else:
+        # The first rows behind the forehead thin out over several mm.
+        gap = chart.edge.query(frame["p"][:, 0])[0]
+        front = ease((34 - seam) / 14) * (
+            frame["p"][:, 0, 2] < host.part[0, 0] + 0.2 * host.width
+        )
+        thin = 1 - 0.35 * front * (1 - ease(gap / 6))
+        support *= thin[parent[order]]
     priority = (position + rng.random(len(order))) / support
     fine = np.concatenate([a["fine"] for a in parts])
     priority[fine[order]] = -1
@@ -523,8 +502,15 @@ def synthesize(
         views=views,
         copies=target / count,
     )
+    locks = baby = 0
+    if not curly:
+        locks = root_locks(host, output, np.random.default_rng(1208))
+        baby = feather_front(host, output, np.random.default_rng(1209))
     groups = np.bincount(output["parent"])
     return output, {
+        "carriers": frame["p"],
+        "root_locks": locks,
+        "baby": baby,
         "halo": halo,
         "qualified": passes,
         "retained": len(ids),
