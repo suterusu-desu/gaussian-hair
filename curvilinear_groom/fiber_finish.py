@@ -549,7 +549,7 @@ def camera(view, send, center):
     }
 
 
-def render(points, edges, radii, optical, cam, light, basis):
+def render(points, edges, radii, optical, cam, light, basis, probe=None):
     """Every fiber at its physical width under the fitted light."""
     a, b, u, w = projection(points, edges, cam)
     tangent = points[edges + 1] - points[edges]
@@ -571,6 +571,7 @@ def render(points, edges, radii, optical, cam, light, basis):
         cam["depth"],
         depth_mode="midpoint",
         appearance=FiberLight(tangent, toward, optical, light, basis),
+        probe=probe,
     )
 
 

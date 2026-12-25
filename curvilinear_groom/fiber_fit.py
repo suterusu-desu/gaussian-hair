@@ -118,11 +118,22 @@ def pigment_reach(groom):
     return np.where(long, 0, near[own]).astype("f")
 
 
+def follicle_noise(roots):
+    """An even spread over -1 to 1 that depends only on the place of a root in mm.
+
+    Any subset or order of the same hairs gives every hair the same value again.
+    """
+    phase = np.asarray(roots, float) @ [3.71, 6.13, 4.57]
+    return (4 * abs(phase - np.floor(phase) - 0.5) - 1).astype("f")
+
+
 def apply_material(groom, model):
     """Evaluate the intrinsic field at each actual hair, on normalized arc.
 
     This evaluation has no dependence on a camera, lighting or occlusion.
     The material can be transported unchanged with a moving or decimated rod.
+    With `sheen` in the model, the roughness of single hairs differs by up to
+    this share, as cuticles do.
     """
     p = groom["points"]
     n, k = p.shape[:2]
@@ -142,6 +153,9 @@ def apply_material(groom, model):
         layers[:, sl] = sample.permute(2, 0, 1).numpy()
     if not np.isfinite(layers).all():
         raise ValueError("Nonfinite intrinsic material")
+    if "sheen" in model:
+        own = 1 + float(model["sheen"]) * follicle_noise(p[:, 0])[:, None]
+        layers[2] = (layers[2] * own).clip(0.05, 1)
     groom.update(zip(ATTRIBUTES, layers, strict=True))
     groom["absorbers"] = np.broadcast_to(model["basis"], (n, 2, 3))
 

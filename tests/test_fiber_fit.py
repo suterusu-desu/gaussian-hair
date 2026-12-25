@@ -183,3 +183,23 @@ def test_baby_hair_keeps_its_color_in_every_level_of_detail():
     np.testing.assert_array_equal(part["eumelanin"], groom["eumelanin"][:23])
     # Dark to its tip, where a long hair has long faded.
     assert groom["eumelanin"][fine, -1].min() > groom["eumelanin"][~fine, -1].max() + 2
+
+
+def test_every_cuticle_keeps_its_own_sheen():
+    groom = bundle(400)
+    rng = np.random.default_rng(4)
+    groom["points"] = (groom["points"] + rng.uniform(-9, 9, (400, 1, 3))).astype("f4")
+    lattice = np.zeros((4, 4, 5, 3), "f4") + np.float32([2.0, 0.1, 0.4])
+    model = {"center": np.zeros(3), "lattice": lattice, "basis": np.eye(3)[:2]}
+    apply_material(groom, model)
+    np.testing.assert_allclose(groom["roughness"], 0.4, atol=1e-3)
+    apply_material(groom, {**model, "sheen": 0.2})
+    rough = groom["roughness"].astype(float)
+    assert np.ptp(rough, axis=1).max() < 1e-3
+    assert 0.319 < rough.min() < 0.34 and 0.46 < rough.max() < 0.481
+    np.testing.assert_allclose(np.median(rough), 0.4, atol=0.02)
+    # A subset in another order keeps the value of every hair.
+    some = rng.permutation(400)[:50]
+    part = {**groom, "points": groom["points"][some]}
+    apply_material(part, {**model, "sheen": 0.2})
+    np.testing.assert_allclose(part["roughness"], rough[some], atol=1e-3)
