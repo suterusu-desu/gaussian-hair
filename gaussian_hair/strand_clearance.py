@@ -218,7 +218,7 @@ def adjust(probe, p, r, host, v, t, bad, margin):
 def qualify(arm, rest, poses, *, repair=False, maximum_repair_m=None):
     from .strand_lss import json_file
 
-    probe = Probe(Path(tempfile.gettempdir()) / "curvilinear-probe")
+    probe = Probe(Path(tempfile.gettempdir()) / "gaussian-hair-probe")
     arm = Path(arm)
     with np.load(arm / "bound.npz") as disk:
         data = dict(disk)
@@ -312,7 +312,7 @@ def finish_candidate(
     if not 0 <= maximum_trim_fraction < 1:
         raise ValueError("Expected a fraction in [0, 1)")
     arm = Path(arm)
-    probe = probe_factory(Path(tempfile.gettempdir()) / "curvilinear-probe")
+    probe = probe_factory(Path(tempfile.gettempdir()) / "gaussian-hair-probe")
     v, t = rest["xyz"], rest["triangles"]
     with np.load(arm / "clearance-candidate.npz") as candidate:
         data = dict(candidate)
