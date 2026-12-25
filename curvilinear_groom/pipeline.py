@@ -564,6 +564,12 @@ class Pipeline:
         copyfile(stage / "check.json", self.root / "check.json")
         save(self.root / "rods.json", report)
 
+    def package(self, folder=None, **options):
+        """Write curves, simulation rods, shadows and cards for a game engine."""
+        from .game_export import package
+
+        return package(self, folder, **options)
+
     def plates(self, blender, *, folder="plates", samples=256, rows=None):
         """Path trace the groom from the held-out cameras."""
         from .known_hair import plates

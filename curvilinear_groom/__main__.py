@@ -27,6 +27,7 @@ def main():
             "check",
             "export",
             "motion",
+            "package",
             "plates",
             "score",
             "benchmark",

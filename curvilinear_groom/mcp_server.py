@@ -25,6 +25,7 @@ STAGES = (
     "lod",
     "drape",
     "motion",
+    "package",
 )
 TOOLS = {
     "inspect_capture": "Validate a job and summarize its host and calibrated split.",
@@ -33,6 +34,7 @@ TOOLS = {
     "check_clearance": "Recheck all physical radii and excluded seats.",
     "export_groom": "Check clearance and export bound geometry and line streams.",
     "render_plates": "Write depth-tested optical coverage beside held-out frames.",
+    "package_groom": "Write curves, simulation rods, shadows and cards for engines.",
     "score_plates": "Score rendered plates against held-out photographs.",
 }
 JOB = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
@@ -214,6 +216,8 @@ def dispatch(root, name, args, *, device="cpu"):
         }
     if name == "render_plates":
         return plates(job)
+    if name == "package_groom":
+        return job.package()
     if name == "score_plates":
         folder = args.get("plates", "plates")
         if not re.fullmatch(JOB, str(folder)) or reserved(folder):
