@@ -184,7 +184,7 @@ def test_measured_job_runs_in_dependency_order(tmp_path):
     for stage in STAGES:
         setattr(job, stage, lambda st=stage: seen.append(st))
     Pipeline.run(job)
-    assert seen == ["flow", "volume", "fit", "optimize", "groom", "finish"]
+    assert seen == ["head", "flow", "volume", "fit", "optimize", "groom", "finish"]
     assert set(schema("run_stage")["properties"]["stage"]["enum"]) == set(STAGES)
     assert all(callable(getattr(Pipeline, stage)) for stage in STAGES)
     assert all(schema(name)["additionalProperties"] is False for name in TOOLS)

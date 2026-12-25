@@ -14,6 +14,7 @@ from .pipeline import Pipeline
 STAGES = (
     "run",
     "gaussians",
+    "head",
     "flow",
     "volume",
     "fit",
@@ -34,6 +35,7 @@ TOOLS = {
     "check_clearance": "Recheck all physical radii and excluded seats.",
     "export_groom": "Check clearance and export bound geometry and line streams.",
     "render_plates": "Write depth-tested optical coverage beside held-out frames.",
+    "check_head": "Compare the head mesh with bare skin in the Gaussian capture.",
     "package_groom": "Write curves, simulation rods, shadows and cards for engines.",
     "score_plates": "Score rendered plates against held-out photographs.",
 }
@@ -112,6 +114,7 @@ def manifest(root, job):
             "masks",
             "body",
             "splats",
+            "skin",
             "training_frames",
             "scene_npz",
             "mattes",
@@ -216,6 +219,8 @@ def dispatch(root, name, args, *, device="cpu"):
         }
     if name == "render_plates":
         return plates(job)
+    if name == "check_head":
+        return job.head()
     if name == "package_groom":
         return job.package()
     if name == "score_plates":

@@ -103,7 +103,24 @@ curvilinear-groom-mcp --root ./jobs
 
 Configure the client for stdio using that executable and an absolute jobs directory. Prepare each trusted job as a dedicated writable folder such as `jobs/demo` with `capture.json` and flat, local asset filenames. Only the operator chooses the root. Keep other writers out while serving. Links, special files, path components, external GLB resources and OBJ material references are rejected. Jobs can overwrite their own stage outputs. Use the CLI for an external Blender process, GPU selection or an artist recipe.
 
-All eight tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `flow`, `volume`, `fit`, `optimize`, `groom`, `finish`, `direct`, `rods`, `lod`, `drape`, `motion` or `package` in pipeline order. After a rod fit, the optional `budgets` array for stage `lod` resamples the learned distribution on CPU. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate. `package_groom` writes the [real-time package](docs/REALTIME.md) and `score_plates` compares a local folder of rendered plates with the held-out photographs.
+All nine tools require a job key, e.g. `{"job":"demo"}`. Call `inspect_capture`, then `run_stage` with `{"job":"demo","stage":"run"}` for a checked default groom. To run individual stages, choose `stage` from `gaussians`, `head`, `flow`, `volume`, `fit`, `optimize`, `groom`, `finish`, `direct`, `rods`, `lod`, `drape`, `motion` or `package` in pipeline order. After a rod fit, the optional `budgets` array for stage `lod` resamples the learned distribution on CPU. The `auto_seed` tool is equivalent to fit. `check_clearance` audits the finished groom and `export_groom` writes bound geometry and line streams. `render_plates` writes CPU depth-tested optical coverage beside the held-out images. Cycles beauty rendering is separate. `check_head` compares the head mesh with bare skin in the capture, `package_groom` writes the [real-time package](docs/REALTIME.md) and `score_plates` compares a local folder of rendered plates with the held-out photographs.
+
+## Head mesh contract
+
+The library reconstructs hair, not heads. Bring any head that is already registered to the capture, as `.glb`, `.obj` or `.npz`, with a scalp mask. A FLAME or VHAP fit, a MetaHuman head, a scan or a hand-made mesh all work. Nothing in the solver depends on a topology, an identity model or a vertex count.
+
+The mesh must
+
+- share the coordinate frame and scale of the cameras and Gaussians, and have the neutral pose of the photographs,
+- be the skin itself, without hair volume, with outward winding,
+- mark growing skin with `scalp` or `scalp_faces`, and ears, face and neck with `exclude` or `exclude_faces`,
+- include whatever the hair rests on. A separate `body` can carry the shoulders.
+
+Hair roots sit on this mesh and every contact is measured against it. The solver cannot tell a wrong head from unusual hair, so check the registration first. The `head` stage runs before every solve. It finds bare skin in the Gaussian field, around the face and ears, and warns when the typical distance to the mesh exceeds 2 mm. The warning includes the shift that would help most. Results go to head-check.json. Differences above 3 mm visibly move the hairline.
+
+Skin is found automatically when the field covers the whole scene. For a hair-only field, name a second archive of skin centers `x` (N,3) as `skin` in the capture, or add a boolean `skin` array to the splats. Without either, the report says that nothing was checked.
+
+Our own validation runs used a fitted neutral GNM head registered to the Gaussian capture. That model, its weights and the captures are not part of this repository, and none of them is needed to run it.
 
 ## Input contract
 

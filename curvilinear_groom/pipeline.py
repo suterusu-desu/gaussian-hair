@@ -118,10 +118,30 @@ class Pipeline:
             self._cache = tempfile.TemporaryDirectory(prefix="curves-")
         return Probe(self._cache.name)
 
+    def head(self):
+        """Warn before solving if the head mesh and the captured skin disagree."""
+        from .head_check import check, exposed_skin, skin_points
+
+        name = self.meta.get("skin", self.meta.get("splats", "splats.npz"))
+        archive = load(self.root / name)
+        if "skin" in self.meta:
+            points = np.asarray(archive["x"], float)
+        elif "skin" in archive:
+            points = skin_points(archive)
+        else:
+            points = exposed_skin(archive, self.capture, self.mesh, self.views(16))
+        report = check(
+            points, self.mesh["vertices"], self.mesh["triangles"], self._probe()
+        )
+        save(self.root / "head-check.json", report | {"manifest": self.tag})
+        print({"head": report}, flush=True)
+        return report
+
     def run(self):
         """From calibrated inputs to the checked, refined default groom."""
         if "splats" not in self.meta and not (self.root / "splats.npz").exists():
             self.gaussians()
+        self.head()
         self.flow()
         self.volume()
         self.fit()

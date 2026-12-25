@@ -12,6 +12,7 @@ def main():
         choices=[
             "run",
             "gaussians",
+            "head",
             "flow",
             "volume",
             "fit",
