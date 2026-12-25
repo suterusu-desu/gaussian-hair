@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 from test_part_banks import dome
 
-from curvilinear_groom.part_banks import hold_banks
-from curvilinear_groom.pipeline import Pipeline
-from curvilinear_groom.rod_fringe import curl_tips, gather_ends, seat_nearby
-from curvilinear_groom.rod_geometry import fill_core
-from curvilinear_groom.rod_routes import measured_routes, reflectance
-from curvilinear_groom.rod_support import marginal_support
+from gaussian_hair.part_banks import hold_banks
+from gaussian_hair.pipeline import Pipeline
+from gaussian_hair.rod_fringe import curl_tips, gather_ends, seat_nearby
+from gaussian_hair.rod_geometry import fill_core
+from gaussian_hair.rod_routes import measured_routes, reflectance
+from gaussian_hair.rod_support import marginal_support
 
 
 def capture():
@@ -158,7 +158,7 @@ def test_isolated_curl_continuations_do_not_replace_the_sheet():
 
 
 def test_tip_contributions_ignore_occluded_photograph_areas():
-    from curvilinear_groom.rod_support import tip_margins
+    from gaussian_hair.rod_support import tip_margins
 
     mask = (np.indices((60, 60))[1] < 31).astype("f")
     visible = np.where(np.indices((60, 60))[1] > 48, 80, 125)
@@ -174,7 +174,7 @@ def test_tip_contributions_ignore_occluded_photograph_areas():
 
 
 def test_projection_support_can_reject_an_entire_region():
-    from curvilinear_groom.rod_fringe import curl_tips
+    from gaussian_hair.rod_fringe import curl_tips
 
     t = np.linspace(-0.45, 0.35, 80)
     p = np.tile(np.c_[110 * np.cos(t), 110 * np.sin(t), 0 * t], (20, 1, 1))

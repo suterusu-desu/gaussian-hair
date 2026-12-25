@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 import trimesh
 
-from curvilinear_groom.drape import fair_part, shoulder_route
-from curvilinear_groom.hair_blender import scalp_fade, scalp_mask
-from curvilinear_groom.hair_sculpt import dress_part
-from curvilinear_groom.pipeline import excluded_seats
-from curvilinear_groom.raycast import EmbreeScene, TriangleMesh
-from curvilinear_groom.strand_clearance import Probe
+from gaussian_hair.drape import fair_part, shoulder_route
+from gaussian_hair.hair_blender import scalp_fade, scalp_mask
+from gaussian_hair.hair_sculpt import dress_part
+from gaussian_hair.pipeline import excluded_seats
+from gaussian_hair.raycast import EmbreeScene, TriangleMesh
+from gaussian_hair.strand_clearance import Probe
 
 
 def test_first_half_mm_cannot_touch_excluded_face(tmp_path):
@@ -98,7 +98,7 @@ def test_dress_crossing_retains_same_side_and_incoming_edge(monkeypatch):
     before = paths.copy()
     data = {"points": paths, "radii": np.full((3, 40), 0.04)}
     monkeypatch.setattr(
-        "curvilinear_groom.hair_sculpt.qualified",
+        "gaussian_hair.hair_sculpt.qualified",
         lambda s, probe, data, indices, trial: np.ones(len(indices), bool),
     )
     report = dress_part(

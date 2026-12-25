@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 from scipy.sparse.linalg import spsolve
 
-from curvilinear_groom import finish_fields as finish
-from curvilinear_groom import macro_guides as macro
-from curvilinear_groom import precision_refine as precision
-from curvilinear_groom import root_throat as roots
-from curvilinear_groom import scalp_uv as uv
-from curvilinear_groom import xpbd_settle as xp
+from gaussian_hair import finish_fields as finish
+from gaussian_hair import macro_guides as macro
+from gaussian_hair import precision_refine as precision
+from gaussian_hair import root_throat as roots
+from gaussian_hair import scalp_uv as uv
+from gaussian_hair import xpbd_settle as xp
 
 
 def paths():

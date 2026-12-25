@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from curvilinear_groom.hair_volume import project
-from curvilinear_groom.hair_wisps import connect, host_margin, split_ends, triangulate
+from gaussian_hair.hair_volume import project
+from gaussian_hair.hair_wisps import connect, host_margin, split_ends, triangulate
 
 
 def test_triangulation_requires_consistent_camera_evidence():

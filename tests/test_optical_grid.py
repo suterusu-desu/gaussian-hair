@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from curvilinear_groom.optical_grid import optical_grid
+from gaussian_hair.optical_grid import optical_grid
 
 
 def straight():

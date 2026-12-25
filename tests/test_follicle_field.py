@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from curvilinear_groom.follicle_field import (
+from gaussian_hair.follicle_field import (
     departure,
     direction,
     physical_radius,
@@ -12,7 +12,7 @@ from curvilinear_groom.follicle_field import (
     tangent_patch,
     transport,
 )
-from curvilinear_groom.scalp_uv import sphere_dir_to_uv
+from gaussian_hair.scalp_uv import sphere_dir_to_uv
 
 
 def test_equal_area_roundtrip_and_neutral_motion():

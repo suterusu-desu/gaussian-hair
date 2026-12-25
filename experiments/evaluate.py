@@ -10,11 +10,11 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from curvilinear_groom.config import load_mesh
-from curvilinear_groom.raycast import cast
-from curvilinear_groom.refine import load_curves
-from curvilinear_groom.strand_binding import contacts, unit
-from curvilinear_groom.strand_clearance import Probe
+from gaussian_hair.config import load_mesh
+from gaussian_hair.raycast import cast
+from gaussian_hair.refine import load_curves
+from gaussian_hair.strand_binding import contacts, unit
+from gaussian_hair.strand_clearance import Probe
 
 from .flux import (
     Host,

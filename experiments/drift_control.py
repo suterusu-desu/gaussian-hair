@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-from curvilinear_groom.drift_flow import fuse, spherical_medoid
-from curvilinear_groom.refine import load_curves
-from curvilinear_groom.strand_binding import unit
+from gaussian_hair.drift_flow import fuse, spherical_medoid
+from gaussian_hair.refine import load_curves
+from gaussian_hair.strand_binding import unit
 
 
 def stress(directions, seed=7, n=1024):

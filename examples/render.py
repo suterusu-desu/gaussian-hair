@@ -10,7 +10,7 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import json
 
-from curvilinear_groom.hair_blender import add_curves, reviewed_material
+from gaussian_hair.hair_blender import add_curves, reviewed_material
 
 
 def render(folder, mode):

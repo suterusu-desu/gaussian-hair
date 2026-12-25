@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from curvilinear_groom import drift_flow as drift
-from curvilinear_groom import interior_flow as flow
-from curvilinear_groom.eval_strands import evaluate
-from curvilinear_groom.groom_qa import usability
+from gaussian_hair import drift_flow as drift
+from gaussian_hair import interior_flow as flow
+from gaussian_hair.eval_strands import evaluate
+from gaussian_hair.groom_qa import usability
 
 
 def line(*x):
@@ -45,8 +45,8 @@ def test_usability():
 
 
 def test_body_gap_and_excluded_seating(tmp_path):
-    from curvilinear_groom.groom_qa import body_usability
-    from curvilinear_groom.strand_clearance import Probe
+    from gaussian_hair.groom_qa import body_usability
+    from gaussian_hair.strand_clearance import Probe
 
     v = np.array([[0.0, 0, 0], [2, 0, 0], [0, 2, 0], [2, 2, 0]])
     t = np.array([[0, 1, 2], [1, 3, 2]])

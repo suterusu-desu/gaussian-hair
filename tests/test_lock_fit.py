@@ -8,10 +8,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from curvilinear_groom.fiber_finish import camera, decode, prepare, render
-from curvilinear_groom.fiber_fit import display
-from curvilinear_groom.lock_fit import Bundles, fit_locks, outline, pattern
-from curvilinear_groom.rod_geometry import distances
+from gaussian_hair.fiber_finish import camera, decode, prepare, render
+from gaussian_hair.fiber_fit import display
+from gaussian_hair.lock_fit import Bundles, fit_locks, outline, pattern
+from gaussian_hair.rod_geometry import distances
 
 CENTER = np.zeros(3)
 OPTICS = {"sh": np.eye(9, 3, dtype="f4") * 0.6, "basis": np.eye(3, dtype="f4")[:2]}
@@ -144,8 +144,8 @@ def test_pictures_of_the_same_locks_agree():
     other, _ = ball(swing=-0.5)
     view = photographs(groom, count=1)[0]
     cam = camera(view, send, CENTER)
-    from curvilinear_groom import eye_scores as eye
-    from curvilinear_groom.lock_fit import ridges
+    from gaussian_hair import eye_scores as eye
+    from gaussian_hair.lock_fit import ridges
 
     logs = eye.log_luminance(cam["rgb"].float())
     cam["ridges"] = ridges(logs, cam["inside"].float(), cam["px"])

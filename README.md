@@ -1,5 +1,7 @@
-# Curvilinear Groom
+# Gaussian Hair
 
+
+> **Head fitting & modular DAG:** `gaussian-hair` is **head-agnostic** — it consumes any calibrated [`gaussian-capture`](../gaussian-capture) `splat-bundle` (via `gaussian_hair.bundle.manifest_from_bundle`) together with an aligned collision head mesh, and runs a pre-flight skin-vs-mesh alignment check (`gaussian-hair head`). Accurate root seating depends on having a closely fitted head mesh; our validation captures used a fitted GNM v4 head built by [`gaussian-head`](../gaussian-head).
 Reconstruct rooted hair on a masked triangle mesh using calibrated images, a Gaussian field and optional artist traces. The result is an editable set of tapered curves with physical radii, per-fiber colors, barycentric attachments and guide associations. All fitting and rendering runs locally.
 
 ```text
@@ -27,7 +29,7 @@ python -m venv .venv
 # Activate the environment in your shell
 python -m pip install -e ".[fit,test]"
 python -m pytest
-curvilinear-groom --help
+gaussian-hair --help
 ```
 
 The base installation only provides dependencies for lightweight strand consumers. Install the fit extra for the CLI. GPU fitting can use a compatible CUDA build of PyTorch and --device cuda. The portable reference uses gsplat's differentiable projection. The optional native strand pass builds its own tiled CUDA renderer with nvcc. The dense Gaussian fit uses the public gsplat rasterizer.
@@ -36,7 +38,7 @@ The base installation only provides dependencies for lightweight strand consumer
 
 For a capture that already has a Gaussian archive, install the `rods` extra,
 set `"rods": {}` in the capture and run
-`curvilinear-groom run capture.json --device cuda`. This builds measured
+`gaussian-hair run capture.json --device cuda`. This builds measured
 routes, reflectance anchors, optical depth, elastic rods, a signed
 crest and valley fit, packed bundles, a joint three-path material and lighting
 fit, photo-supported loose curls, continuous follicle transport and checked strand levels from the supplied data. See [optical rods](docs/RODS.md)
@@ -50,15 +52,15 @@ Use a fresh output directory. With Blender on PATH, run from this checkout. The 
 python examples/copper.py ../copper
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P examples/render.py -- ../copper target
 python examples/pack_views.py ../copper
-curvilinear-groom gaussians ../copper/capture.json
-curvilinear-groom volume ../copper/capture.json
-curvilinear-groom fit ../copper/capture.json
-curvilinear-groom optimize ../copper/capture.json
-curvilinear-groom groom ../copper/capture.json
-curvilinear-groom finish ../copper/capture.json
-curvilinear-groom check ../copper/capture.json
-curvilinear-groom export ../copper/capture.json --blender blender
-curvilinear-groom motion ../copper/capture.json
+gaussian-hair gaussians ../copper/capture.json
+gaussian-hair volume ../copper/capture.json
+gaussian-hair fit ../copper/capture.json
+gaussian-hair optimize ../copper/capture.json
+gaussian-hair groom ../copper/capture.json
+gaussian-hair finish ../copper/capture.json
+gaussian-hair check ../copper/capture.json
+gaussian-hair export ../copper/capture.json --blender blender
+gaussian-hair motion ../copper/capture.json
 blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P examples/render.py -- ../copper result
 python examples/plates.py ../copper
 ```
@@ -74,8 +76,8 @@ Read fit.json for normalized matte L1, premultiplied grayscale L1 and undirected
 Use a calibrated camera manifest as described below. No artist annotations or separate recipe are required.
 
 ```sh
-curvilinear-groom run capture.json --device cuda
-curvilinear-groom export capture.json --blender blender
+gaussian-hair run capture.json --device cuda
+gaussian-hair export capture.json --blender blender
 ```
 
 Omit the device flag for CPU. The run command reuses a supplied field or a local splats.npz. If neither exists it fits a field. It then runs flow, volume, fit, optimize, groom and finish. Each stage is also callable separately. Use a fresh job folder for different inputs.
@@ -98,7 +100,7 @@ Upright hanging hair is the best-supported case. Horizontal styles, braids, seve
 
 ```sh
 python -m pip install -e ".[fit,mcp]"
-curvilinear-groom-mcp --root ./jobs
+gaussian-hair-mcp --root ./jobs
 ```
 
 Configure the client for stdio using that executable and an absolute jobs directory. Prepare each trusted job as a dedicated writable folder such as `jobs/demo` with `capture.json` and flat, local asset filenames. Only the operator chooses the root. Keep other writers out while serving. Links, special files, path components, external GLB resources and OBJ material references are rejected. Jobs can overwrite their own stage outputs. Use the CLI for an external Blender process, GPU selection or an artist recipe.
@@ -151,10 +153,10 @@ To limit proud arcs close to the part, supply `profile.part_envelope_mm` as incr
 Optional artist edits are layered on the checked default. Supply a `refine` object in the manifest to apply them at finish, or use a separate JSON recipe after finish to preserve both versions. Install the fit extra for CPU optical screening with Numba.
 
 ```sh
-python -m curvilinear_groom refine capture.json --recipe locks.json
-python -m curvilinear_groom check capture.json --refined
-python -m curvilinear_groom export capture.json --refined --blender blender
-python -m curvilinear_groom motion capture.json --refined
+python -m gaussian_hair refine capture.json --recipe locks.json
+python -m gaussian_hair check capture.json --refined
+python -m gaussian_hair export capture.json --refined --blender blender
+python -m gaussian_hair motion capture.json --refined
 ```
 
 - `views` is a nonempty list of unique training camera indices. Choose views covering both sides of each edited lock.
@@ -170,8 +172,8 @@ The solver pairs opposite crossings along the part, exchanges tails with cubic b
 ## Python and output
 
 ```python
-from curvilinear_groom.pipeline import Pipeline
-from curvilinear_groom.config import GroomConfig
+from gaussian_hair.pipeline import Pipeline
+from gaussian_hair.config import GroomConfig
 
 job = Pipeline("../copper/capture.json")
 job.check()

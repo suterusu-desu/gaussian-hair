@@ -250,7 +250,7 @@ def server(root, *, device="cpu"):
     from mcp import types
     from mcp.server import Server
 
-    api = Server("curvilinear-groom")
+    api = Server("gaussian-hair")
 
     @api.list_tools()
     async def tools():

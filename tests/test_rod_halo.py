@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from curvilinear_groom.rod_geometry import bend_admissible, signed_mask, turns
-from curvilinear_groom.rod_halo import Release, choose_singles, peel, release_families
-from curvilinear_groom.rod_support import halo_alpha, tip_margins
+from gaussian_hair.rod_geometry import bend_admissible, signed_mask, turns
+from gaussian_hair.rod_halo import Release, choose_singles, peel, release_families
+from gaussian_hair.rod_support import halo_alpha, tip_margins
 
 
 def studio():
@@ -186,7 +186,7 @@ def test_bend_witness_requires_room_outside_cover_and_visible_turn():
 
 
 def test_temple_and_rear_curls_are_both_candidates_without_an_axial_cut():
-    from curvilinear_groom.rod_fringe import curl_tips
+    from gaussian_hair.rod_fringe import curl_tips
 
     t = np.linspace(-0.55, 0.26, 72)
     p = np.stack(
@@ -211,7 +211,7 @@ def test_temple_and_rear_curls_are_both_candidates_without_an_axial_cut():
 
 
 def test_fiber_budget_follows_measured_support_not_unseen_gloss():
-    from curvilinear_groom.rod_support import compare_siblings
+    from gaussian_hair.rod_support import compare_siblings
 
     v = studio()
     p = np.zeros((5, 50, 3), "f")

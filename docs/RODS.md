@@ -13,10 +13,10 @@ PyTorch, an available C++ compiler and nvcc. Add `"rods": {}` to
 `capture.json`. In an input-only directory the following interfaces invoke
 the same reconstruction.
 
-- CLI — `curvilinear-groom run capture.json --device cuda`
+- CLI — `gaussian-hair run capture.json --device cuda`
 - Python — `Pipeline("capture.json", device="cuda").run()` from
-  `curvilinear_groom.pipeline`
-- MCP — start `curvilinear-groom-mcp` with a private job root and CUDA
+  `gaussian_hair.pipeline`
+- MCP — start `gaussian-hair-mcp` with a private job root and CUDA
   device, then use `run_stage` with stage `run`.
 
 The explicit `rods` command, `Pipeline.rods()` and MCP stage `rods` also
@@ -517,7 +517,7 @@ radii stay physical at every budget.
   measured flow and volume. No previously drawn groom is needed.
 - A 94,000-fiber run also checks and writes `lods/5000/groom.npz` and
   `lods/25000/groom.npz`, each with a check and a report. For a different
-  budget run `curvilinear-groom lod capture.json --budgets 7500 24000`,
+  budget run `gaussian-hair lod capture.json --budgets 7500 24000`,
   call `Pipeline("capture.json").lod([7500, 24000])` or send
   `{"job":"demo","stage":"lod","budgets":[7500,24000]}` to `run_stage`.
   Use at most 16 distinct positive counts up to the stored capacity. The
@@ -602,9 +602,9 @@ directions, `halo` is the soft area 2–22 mm outside the opaque shape and
 distance is the mean log ratio to the photograph, zero being identical.
 
 ```sh
-curvilinear-groom plates capture.json --blender blender
-curvilinear-groom score capture.json
-curvilinear-groom benchmark capture.json --truth known.npz --output ../known --blender blender --device cuda
+gaussian-hair plates capture.json --blender blender
+gaussian-hair score capture.json
+gaussian-hair benchmark capture.json --truth known.npz --output ../known --blender blender --device cuda
 ```
 
 `score` compares plates named by camera with the held-out photographs. Light

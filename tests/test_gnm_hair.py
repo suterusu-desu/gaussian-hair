@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from curvilinear_groom.hair_fit import resample
-from curvilinear_groom.hair_groom import place_roots, sample, scatter
-from curvilinear_groom.hair_volume import Volume, observe, project, validate_views
+from gaussian_hair.hair_fit import resample
+from gaussian_hair.hair_groom import place_roots, sample, scatter
+from gaussian_hair.hair_volume import Volume, observe, project, validate_views
 
 
 def test_hair_holdout_has_no_index_aliases_or_overlap():
@@ -80,8 +80,8 @@ def test_rooted_straight_strand_and_subdivision():
 
 
 def test_kinematic_witness_and_lss_binding():
-    from curvilinear_groom.hair_export import line_data
-    from curvilinear_groom.hair_motion import witness
+    from gaussian_hair.hair_export import line_data
+    from gaussian_hair.hair_motion import witness
 
     v = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
     t = np.array([[0, 1, 2]])
@@ -124,7 +124,7 @@ def test_kinematic_witness_and_lss_binding():
 def test_area_budget_redirects_or_drops_excess_roots():
     from types import SimpleNamespace
 
-    from curvilinear_groom.hair_finish import seats
+    from gaussian_hair.hair_finish import seats
 
     vertices = np.array(
         [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0]]
@@ -160,7 +160,7 @@ def test_area_budget_redirects_or_drops_excess_roots():
 
 
 def test_control_cover_preserves_contours_and_distance():
-    from curvilinear_groom.hair_export import select_guides
+    from gaussian_hair.hair_export import select_guides
 
     p = np.array(
         [[[0.0, float(y), 0.0], [1.0, float(y), 0.0]] for y in (0, 1, 12, 13, 0)]
@@ -176,7 +176,7 @@ def test_control_cover_preserves_contours_and_distance():
 
 
 def test_screen_tail_keeps_root_and_depth():
-    from curvilinear_groom.hair_curls import _trace_tail
+    from gaussian_hair.hair_curls import _trace_tail
 
     t = np.linspace(0, 1, 52)
     p = np.array([np.stack((t * 2, t * 0, t * 0 + 10), axis=1)])
@@ -195,7 +195,7 @@ def test_scalp_texture_preserves_weight_and_pads_seam(tmp_path):
 
     import cv2
 
-    from curvilinear_groom.hair_fit import Scalp
+    from gaussian_hair.hair_fit import Scalp
 
     scalp = SimpleNamespace(
         eligible=np.array([0]),
@@ -212,7 +212,7 @@ def test_scalp_texture_preserves_weight_and_pads_seam(tmp_path):
 
 
 def test_soft_envelope_preserves_root_and_terminal_turn():
-    from curvilinear_groom.hair_profile import compact
+    from gaussian_hair.hair_profile import compact
 
     profile = {
         "center_mm": 0,
@@ -235,7 +235,7 @@ def test_soft_envelope_preserves_root_and_terminal_turn():
 def test_fill_needs_unoccluded_and_photographically_supported_growth():
     from types import SimpleNamespace
 
-    from curvilinear_groom.hair_profile import visible_fill
+    from gaussian_hair.hair_profile import visible_fill
 
     frame = np.full((64, 64, 3), [50, 56, 60], dtype="u1")
     frame[12:52, 12:52] = 8
@@ -255,7 +255,7 @@ def test_sectioned_growth_tightens_children_without_changing_anchors():
 
     from scipy.spatial import cKDTree
 
-    from curvilinear_groom.hair_groom import children, part_axis
+    from gaussian_hair.hair_groom import children, part_axis
 
     scalp = SimpleNamespace(
         v=np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]]),

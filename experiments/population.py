@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from curvilinear_groom.groom_qa import usability
-from curvilinear_groom.refine import load_curves
-from curvilinear_groom.strand_clearance import Probe, check
+from gaussian_hair.groom_qa import usability
+from gaussian_hair.refine import load_curves
+from gaussian_hair.strand_clearance import Probe, check
 
 from .evaluate import load
 from .settling import trial

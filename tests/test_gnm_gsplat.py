@@ -6,7 +6,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("gsplat")
 
-from curvilinear_groom.hair_splat import projected_nodes, render
+from gaussian_hair.hair_splat import projected_nodes, render
 
 
 def test_projection_matches_pinhole_and_jacobian():

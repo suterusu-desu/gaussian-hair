@@ -5,11 +5,11 @@ import pytest
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
-from curvilinear_groom.config import GroomConfig, hairline
-from curvilinear_groom.hair_fit import resample
-from curvilinear_groom.hair_groom import clearance_margin, drape, primary_curves
-from curvilinear_groom.hair_wisps import supported_routes
-from curvilinear_groom.strand_clearance import Probe
+from gaussian_hair.config import GroomConfig, hairline
+from gaussian_hair.hair_fit import resample
+from gaussian_hair.hair_groom import clearance_margin, drape, primary_curves
+from gaussian_hair.hair_wisps import supported_routes
+from gaussian_hair.strand_clearance import Probe
 
 
 def test_long_waves_keep_their_length_and_batch_layout():

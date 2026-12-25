@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import trimesh
 
-from curvilinear_groom.head_check import HeadMismatch, check, skin_points
-from curvilinear_groom.strand_clearance import Probe
+from gaussian_hair.head_check import HeadMismatch, check, skin_points
+from gaussian_hair.strand_clearance import Probe
 
 
 @pytest.fixture(scope="module")
@@ -69,7 +69,7 @@ def ball_job(folder, shift=0.0):
     """A shaded ball with dark hair on its upper half and a whole-scene field."""
     import json
 
-    from curvilinear_groom.head_check import depths
+    from gaussian_hair.head_check import depths
 
     mesh = trimesh.creation.icosphere(4, 80)
     v, t = np.asarray(mesh.vertices, "f4"), np.asarray(mesh.faces, "i4")
@@ -119,7 +119,7 @@ def ball_job(folder, shift=0.0):
 
 
 def test_tools_find_skin_in_a_whole_scene_field(tmp_path):
-    from curvilinear_groom.mcp_server import dispatch
+    from gaussian_hair.mcp_server import dispatch
 
     (tmp_path / "good").mkdir()
     (tmp_path / "bad").mkdir()
@@ -139,7 +139,7 @@ def test_tools_find_skin_in_a_whole_scene_field(tmp_path):
 def test_tools_score_plates_against_held_out_photographs(tmp_path):
     import cv2
 
-    from curvilinear_groom.mcp_server import dispatch
+    from gaussian_hair.mcp_server import dispatch
 
     folder = tmp_path / "demo"
     (folder / "same").mkdir(parents=True)

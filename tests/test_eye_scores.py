@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from curvilinear_groom import eye_scores as eye
+from gaussian_hair import eye_scores as eye
 
 
 def strands(spread, size=200, count=900, seed=2):

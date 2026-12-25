@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from curvilinear_groom.hair_groom import scatter
-from curvilinear_groom.hair_volume import project
+from gaussian_hair.hair_groom import scatter
+from gaussian_hair.hair_volume import project
 
 
 def head(folder):

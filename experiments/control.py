@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from curvilinear_groom.eval_strands import evaluate
-from curvilinear_groom.groom_qa import usability
-from curvilinear_groom.path_flux import crossing
-from curvilinear_groom.refine import load_curves
-from curvilinear_groom.strand_clearance import Probe, check
+from gaussian_hair.eval_strands import evaluate
+from gaussian_hair.groom_qa import usability
+from gaussian_hair.path_flux import crossing
+from gaussian_hair.refine import load_curves
+from gaussian_hair.strand_clearance import Probe, check
 
 
 def inspect(g, h, ids, reference):
@@ -67,7 +67,7 @@ def control(source, phase, seed):
             row.update(settle=metrics)
         row["retained"] = inspect(g, h, ids, reference)
         if phase == "scale":
-            from curvilinear_groom.groom_qa import body_usability
+            from gaussian_hair.groom_qa import body_usability
 
             row["population"] = body_usability(
                 p, g["radii"], g["host"], h.v, h.t, h.probe

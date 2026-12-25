@@ -161,7 +161,7 @@ def _object(stream, metadata, node):
     return stream.group(parts)
 
 
-def write_archive(path, children, *, application="curvilinear-groom"):
+def write_archive(path, children, *, application="gaussian-hair"):
     path = Path(path)
     with path.open("wb") as file:
         stream = Stream(file)

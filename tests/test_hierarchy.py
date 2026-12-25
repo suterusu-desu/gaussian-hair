@@ -5,15 +5,15 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from curvilinear_groom.ridge_maps import (
+from gaussian_hair.ridge_maps import (
     hessian,
     hessian_kernel,
     observations,
     ridge_loss,
     steer,
 )
-from curvilinear_groom.rod_clusters import classify, nearest_phase, ribbons, sheet_graph
-from curvilinear_groom.rod_hierarchy import (
+from gaussian_hair.rod_clusters import classify, nearest_phase, ribbons, sheet_graph
+from gaussian_hair.rod_hierarchy import (
     fit_hierarchy,
     hierarchy_motion,
     render_relief,
@@ -185,7 +185,7 @@ def test_training_pool_and_unmoved_seats():
 
 
 def test_surface_cues_cannot_pass_through_hair_or_body():
-    from curvilinear_groom.ridge_relief import project_valleys
+    from gaussian_hair.ridge_relief import project_valleys
 
     pts = torch.tensor([[[0.0, 0.0, 7.0], [0.0, 0.0, 65.0]]])
     a = torch.ones(24, 24)
@@ -206,7 +206,7 @@ def test_surface_cues_cannot_pass_through_hair_or_body():
 
 
 def test_release_cannot_turn_a_crown_into_a_curtain():
-    from curvilinear_groom.ridge_relief import preserve_support, sculpt
+    from gaussian_hair.ridge_relief import preserve_support, sculpt
 
     x = arcs()
     x[..., 0] += 100
@@ -221,7 +221,7 @@ def test_release_cannot_turn_a_crown_into_a_curtain():
 
 
 def test_outer_guard_respects_central_opening_and_releases_tips():
-    from curvilinear_groom.ridge_relief import contour_guard
+    from gaussian_hair.ridge_relief import contour_guard
 
     mask = np.zeros((100, 100), "f")
     mask[:, 10:90] = 1
@@ -239,7 +239,7 @@ def test_outer_guard_respects_central_opening_and_releases_tips():
 
 
 def test_volume_redistributes_root_sheet_without_pushing_up_a_loop():
-    from curvilinear_groom.ridge_relief import support_sheet
+    from gaussian_hair.ridge_relief import support_sheet
 
     class Chart:
         center = np.zeros(3)
@@ -264,7 +264,7 @@ def test_volume_redistributes_root_sheet_without_pushing_up_a_loop():
 
 
 def test_full_bundles_remain_available_for_failed_wisp_trials():
-    from curvilinear_groom.rod_skin import trial_fibers
+    from gaussian_hair.rod_skin import trial_fibers
 
     rng = np.random.default_rng(53)
     want = np.zeros(48, int)

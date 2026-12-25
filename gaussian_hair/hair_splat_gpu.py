@@ -76,7 +76,7 @@ def extension(arch):
     key = hashlib.sha256(
         source.read_bytes() + version + str(arch).encode()
     ).hexdigest()[:24]
-    root = Path.home() / ".cache" / "torch" / "curvilinear_groom" / key
+    root = Path.home() / ".cache" / "torch" / "gaussian_hair" / key
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = root / ("tile.dll" if sys.platform == "win32" else "tile.so")
     if not target.exists():

@@ -9,10 +9,10 @@ from pathlib import Path
 
 import numpy as np
 
-from curvilinear_groom import interior_flow
-from curvilinear_groom.eval_strands import evaluate
-from curvilinear_groom.groom_qa import usability
-from curvilinear_groom.interior_flow import rear_grid
+from gaussian_hair import interior_flow
+from gaussian_hair.eval_strands import evaluate
+from gaussian_hair.groom_qa import usability
+from gaussian_hair.interior_flow import rear_grid
 
 from .evaluate import load, measure, verify
 from .flux import rebind
@@ -74,7 +74,7 @@ def run(source, out, phase, seed):
             row["validation"] = verify(h, g)
             row["cohort"] = cohort(g, ids, reference, h)
             if key == "scale":
-                from curvilinear_groom.groom_qa import body_usability
+                from gaussian_hair.groom_qa import body_usability
 
                 row["population"] = body_usability(
                     g["points"],
@@ -105,7 +105,7 @@ def run(source, out, phase, seed):
         data["p0_seconds"] = time.perf_counter() - start
         print(data["transport"], stats, flush=True)
         if phase in ("p1", "scale"):
-            from curvilinear_groom.root_throat import dimensional_arch, pair_crossings
+            from gaussian_hair.root_throat import dimensional_arch, pair_crossings
 
             from .settling import trial
 

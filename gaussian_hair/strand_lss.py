@@ -118,7 +118,7 @@ class LineAsset:
     def __init__(self, materials=None):
         self.bin = bytearray()
         self.doc = {
-            "asset": {"version": "2.0", "generator": "curvilinear-groom"},
+            "asset": {"version": "2.0", "generator": "gaussian-hair"},
             "extensionsUsed": ["NV_materials_hair"],
             "buffers": [],
             "bufferViews": [],

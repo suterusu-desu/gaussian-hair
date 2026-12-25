@@ -413,7 +413,7 @@ def write_glb(path, cards, color=(0.12, 0.07, 0.05)):
         }
 
     doc = {
-        "asset": {"version": "2.0", "generator": "curvilinear-groom"},
+        "asset": {"version": "2.0", "generator": "gaussian-hair"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "HairCards"}],

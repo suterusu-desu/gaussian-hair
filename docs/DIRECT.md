@@ -7,8 +7,8 @@ The native pass starts from an existing checked groom. It fits a stratified subs
 Install the fit extra, a CUDA build of PyTorch, nvcc and a matching C++17 host toolchain. Run in a trusted writable job directory before exporting.
 
 ```sh
-curvilinear-groom direct job/capture.json --device cuda
-curvilinear-groom check job/capture.json
+gaussian-hair direct job/capture.json --device cuda
+gaussian-hair check job/capture.json
 ```
 
 To include the pass in a fresh reconstruction, put a `direct` object in the initial manifest and use `run --device cuda` with the manifest path. An empty object selects defaults. Changing the manifest invalidates upstream stage metadata. Use the standalone stage on an existing job to retain its manifest. The MCP server accepts an operator-selected `--device cuda`. Clients use `run_stage` with stage `direct`. Device selection stays with the operator.

@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from curvilinear_groom.auto_seed import combine, local_bounds
-from curvilinear_groom.finish_fields import pigment
-from curvilinear_groom.pipeline import Pipeline
-from curvilinear_groom.production import round_ends, spread_curtain
-from curvilinear_groom.refine import settings
+from gaussian_hair.auto_seed import combine, local_bounds
+from gaussian_hair.finish_fields import pigment
+from gaussian_hair.pipeline import Pipeline
+from gaussian_hair.production import round_ends, spread_curtain
+from gaussian_hair.refine import settings
 
 
 def test_artist_guide_numbers_and_automatic_coverage_coexist():

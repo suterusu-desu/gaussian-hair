@@ -5,10 +5,10 @@ import shutil
 import numpy as np
 import pytest
 
-from curvilinear_groom.glb import accessor
-from curvilinear_groom.strand_binding import GROUPS, Surface, rooted, transport
-from curvilinear_groom.strand_clearance import Probe
-from curvilinear_groom.strand_lss import LineAsset, guide_neighbours, yup
+from gaussian_hair.glb import accessor
+from gaussian_hair.strand_binding import GROUPS, Surface, rooted, transport
+from gaussian_hair.strand_clearance import Probe
+from gaussian_hair.strand_lss import LineAsset, guide_neighbours, yup
 
 
 def test_large_triangle_edge_beats_nearer_centroid():
@@ -105,7 +105,7 @@ def test_pure_lines_duplicate_shared_endpoints_only_inside_strand():
 def test_final_thinning_rejects_over_budget_and_keeps_bindings_in_step(
     tmp_path, monkeypatch
 ):
-    from curvilinear_groom import strand_clearance as clearance
+    from gaussian_hair import strand_clearance as clearance
 
     points = np.zeros((4, 3, 3), dtype="f4")
     points[:, 0, 0] = np.arange(4)

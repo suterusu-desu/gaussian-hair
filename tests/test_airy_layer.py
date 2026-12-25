@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from curvilinear_groom.airy_layer import (
+from gaussian_hair.airy_layer import (
     CRESCENT,
     FLYAWAY,
     SWEEP,
@@ -20,8 +20,8 @@ from curvilinear_groom.airy_layer import (
     save_airy,
     sweeps,
 )
-from curvilinear_groom.face_frame import sharp_turn, stagger_turns
-from curvilinear_groom.rod_geometry import turns
+from gaussian_hair.face_frame import sharp_turn, stagger_turns
+from gaussian_hair.rod_geometry import turns
 
 SIZE, FOCAL, FAR = 256, 420.0, 520.0
 
@@ -335,7 +335,7 @@ def test_wisps_over_bare_skin_count_and_hair_behind_the_head_does_not():
     assert plain[row, column].max() < 0.01 and share[row, column].max() < 0.01
     assert face[row, column].min() > 0.05 and more[row, column].min() > 0.9
     # A strand behind the head darkens nothing.
-    from curvilinear_groom.airy_layer import cast_shadow
+    from gaussian_hair.airy_layer import cast_shadow
 
     v = views_[0]
     s = np.linspace(-10, 10, 24)

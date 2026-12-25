@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from curvilinear_groom.part_banks import (
+from gaussian_hair.part_banks import (
     clear_part,
     cover_bare,
     crossings,
@@ -34,7 +34,7 @@ def dome(bend=0.0, apex=None):
     t = np.vstack(
         (np.column_stack((i, i + n, i + 1)), np.column_stack((i + 1, i + n, i + n + 1)))
     )
-    from curvilinear_groom.raycast import EmbreeScene, TriangleMesh
+    from gaussian_hair.raycast import EmbreeScene, TriangleMesh
 
     scene = EmbreeScene()
     keep = TriangleMesh(scene, v.astype("f4"), t.astype("i4"))
@@ -270,7 +270,7 @@ def test_front_of_the_part_is_feathered_with_short_hairs():
     p[..., 0] = x[:, None] + np.sign(x)[:, None] * 60 * u
     p[..., 1] = -100 + 0.004 * x[:, None] ** 2 - 3 * np.sin(np.pi * u) + 30 * u**2
     p[..., 2] = z[:, None]
-    from curvilinear_groom.part_banks import seat
+    from gaussian_hair.part_banks import seat
 
     ok, face, bary, root = seat(host, x, z)
     assert ok.all()

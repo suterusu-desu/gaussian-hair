@@ -7,14 +7,14 @@ import pytest
 import torch
 from scipy.spatial import cKDTree
 
-from curvilinear_groom.follicle_field import (
+from gaussian_hair.follicle_field import (
     departure,
     physical_radius,
     stencil,
     tangent_patch,
     transport,
 )
-from curvilinear_groom.root_fit import (
+from gaussian_hair.root_fit import (
     allocation_loss,
     fit_distribution,
     line_measure,
@@ -22,7 +22,7 @@ from curvilinear_groom.root_fit import (
     partial_transmission,
     render_allocation,
 )
-from curvilinear_groom.scalp_uv import sphere_dir_to_uv
+from gaussian_hair.scalp_uv import sphere_dir_to_uv
 
 
 def projected_field(params):

@@ -3,10 +3,10 @@ import json
 import numpy as np
 import pytest
 
-from curvilinear_groom.config import GroomConfig, domain, hairline, load_mesh
-from curvilinear_groom.hair_volume import Capture, observe
-from curvilinear_groom.pipeline import Pipeline
-from curvilinear_groom.strand_clearance import Probe
+from gaussian_hair.config import GroomConfig, domain, hairline, load_mesh
+from gaussian_hair.hair_volume import Capture, observe
+from gaussian_hair.pipeline import Pipeline
+from gaussian_hair.strand_clearance import Probe
 
 
 @pytest.mark.parametrize(

@@ -2,10 +2,10 @@
 
 import numpy as np
 
-from curvilinear_groom.finish_fields import clamp_finish
-from curvilinear_groom.macro_guides import build
-from curvilinear_groom.precision_refine import sheet_comb
-from curvilinear_groom.xpbd_settle import clear_rest, conformal_skin, settle
+from gaussian_hair.finish_fields import clamp_finish
+from gaussian_hair.macro_guides import build
+from gaussian_hair.precision_refine import sheet_comb
+from gaussian_hair.xpbd_settle import clear_rest, conformal_skin, settle
 
 
 def trial(points, host, faces, radii):

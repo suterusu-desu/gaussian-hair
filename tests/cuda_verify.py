@@ -2,8 +2,8 @@
 
 import torch as t
 
-from curvilinear_groom import error_volume as ev
-from curvilinear_groom.hair_splat import Probe, rasterize
+from gaussian_hair import error_volume as ev
+from gaussian_hair.hair_splat import Probe, rasterize
 
 
 def verify_tiles():

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 
-from curvilinear_groom.photo_locks import (
+from gaussian_hair.photo_locks import (
     Envelope,
     Traces,
     bundle_along,
@@ -23,7 +23,7 @@ from curvilinear_groom.photo_locks import (
     stray,
     trace,
 )
-from curvilinear_groom.rod_geometry import distances, turns
+from gaussian_hair.rod_geometry import distances, turns
 
 CENTER = np.zeros(3)
 

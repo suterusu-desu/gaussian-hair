@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "curvilinear-groom"
-version = "0.1.0"
-description = "Metric strand reconstruction from calibrated views and Gaussian volumes"
+name = "gaussian-hair"
+version = "0.2.0"
+description = "Head-agnostic metric 3D strand reconstruction from calibrated views and Gaussian volumes"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -14,20 +14,22 @@ authors = [{name = "suterusu-desu"}]
 dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
+capture = ["gaussian-capture>=0.1"]
 fit = ["scipy>=1.12", "opencv-python-headless>=4.9", "embreex>=2.17", "trimesh>=4", "torch>=2.9", "gsplat==1.5.3", "numba>=0.61"]
 rods = ["scipy>=1.12", "opencv-python-headless>=4.9", "embreex>=2.17", "trimesh>=4", "torch>=2.9", "numba>=0.61"]
 test = ["pytest>=8", "Pillow>=11"]
 mcp = ["mcp>=1.12,<2"]
 
 [project.scripts]
-curvilinear-groom = "curvilinear_groom.__main__:main"
-curvilinear-groom-mcp = "curvilinear_groom.mcp_server:main"
+gaussian-hair = "gaussian_hair.__main__:main"
+gaussian-hair-mcp = "gaussian_hair.mcp_server:main"
+curvilinear-groom = "gaussian_hair.__main__:main"
 
 [tool.setuptools]
-packages = ["curvilinear_groom"]
+packages = ["gaussian_hair", "curvilinear_groom"]
 
 [tool.setuptools.package-data]
-curvilinear_groom = ["strand_clearance.cpp","tile.cu"]
+gaussian_hair = ["strand_clearance.cpp", "tile.cu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

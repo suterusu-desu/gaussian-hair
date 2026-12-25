@@ -1,6 +1,6 @@
 # Real-time package
 
-`curvilinear-groom package capture.json` turns a checked groom into one folder
+`gaussian-hair package capture.json` turns a checked groom into one folder
 for an engine. Python callers use `Pipeline.package()` and MCP callers use
 `package_groom`. The stage runs on CPU and never changes the groom.
 

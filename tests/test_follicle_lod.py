@@ -5,15 +5,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from curvilinear_groom import follicle_lod
-from curvilinear_groom.follicle_lod import (
+from gaussian_hair import follicle_lod
+from gaussian_hair.follicle_lod import (
     design_count,
     progressive,
     sample_distribution,
 )
-from curvilinear_groom.mcp_server import dispatch, schema
-from curvilinear_groom.raycast import EmbreeScene, TriangleMesh
-from curvilinear_groom.rods import budgets_for, regenerate
+from gaussian_hair.mcp_server import dispatch, schema
+from gaussian_hair.raycast import EmbreeScene, TriangleMesh
+from gaussian_hair.rods import budgets_for, regenerate
 
 
 def test_order_is_budget_independent_and_preserves_tiny_ribbons():
@@ -200,7 +200,7 @@ def test_lod_is_one_run_stage_with_optional_budgets(tmp_path):
 
 
 def test_fringe_veil_fades_outside_frontal_domain_and_stays_tangent():
-    from curvilinear_groom.follicle_lod import veil_offset
+    from gaussian_hair.follicle_lod import veil_offset
 
     h = SimpleNamespace(
         width=160, part=np.array([[-60, 0], [80, 0]]), side=lambda xyz: xyz[:, 0]
@@ -218,7 +218,7 @@ def test_fringe_veil_fades_outside_frontal_domain_and_stays_tangent():
 
 
 def test_separate_draw_has_identical_archive_layout(tmp_path):
-    from curvilinear_groom.refine import save_curves
+    from gaussian_hair.refine import save_curves
 
     args = plane(39)
     hero, _ = sample_distribution(*args, 65)
@@ -233,7 +233,7 @@ def test_separate_draw_has_identical_archive_layout(tmp_path):
 
 
 def test_transport_preserves_lock_mass_and_caps_shared_free_curls():
-    from curvilinear_groom.follicle_lod import family_measure
+    from gaussian_hair.follicle_lod import family_measure
 
     rng = np.random.default_rng(57)
     parent = np.repeat(np.arange(5), 20)

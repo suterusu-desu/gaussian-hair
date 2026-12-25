@@ -8,15 +8,15 @@ import numpy as np
 import pytest
 import trimesh
 
-from curvilinear_groom.auto_seed import boundary, streamlines, weighted_cloud
-from curvilinear_groom.drape import forward_wave
-from curvilinear_groom.finish_fields import pigment, settle, spacing
-from curvilinear_groom.hair_blender import boundary_fade
-from curvilinear_groom.hair_optimize import optimize, spline_basis
-from curvilinear_groom.hair_volume import Volume
-from curvilinear_groom.mcp_server import dispatch, manifest, schema
-from curvilinear_groom.raycast import EmbreeScene, TriangleMesh
-from curvilinear_groom.strand_clearance import Probe
+from gaussian_hair.auto_seed import boundary, streamlines, weighted_cloud
+from gaussian_hair.drape import forward_wave
+from gaussian_hair.finish_fields import pigment, settle, spacing
+from gaussian_hair.hair_blender import boundary_fade
+from gaussian_hair.hair_optimize import optimize, spline_basis
+from gaussian_hair.hair_volume import Volume
+from gaussian_hair.mcp_server import dispatch, manifest, schema
+from gaussian_hair.raycast import EmbreeScene, TriangleMesh
+from gaussian_hair.strand_clearance import Probe
 
 
 def field():
@@ -243,7 +243,7 @@ def test_optional_stdio_client(tmp_path):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    from curvilinear_groom.mcp_server import TOOLS
+    from gaussian_hair.mcp_server import TOOLS
 
     folder = tmp_path / "demo"
     folder.mkdir()
@@ -260,7 +260,7 @@ def test_optional_stdio_client(tmp_path):
     async def exercise():
         cfg = StdioServerParameters(
             command=sys.executable,
-            args=["-B", "-m", "curvilinear_groom.mcp_server", "--root", str(tmp_path)],
+            args=["-B", "-m", "gaussian_hair.mcp_server", "--root", str(tmp_path)],
         )
         async with (
             stdio_client(cfg) as (reader, writer),

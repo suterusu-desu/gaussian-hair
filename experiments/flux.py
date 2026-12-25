@@ -1,6 +1,6 @@
 """Compatibility imports for the original CPU notebooks and experiments."""
 
-from curvilinear_groom.path_flux import (
+from gaussian_hair.path_flux import (
     Host,
     arc,
     crossing,
@@ -18,7 +18,7 @@ from curvilinear_groom.path_flux import (
     support_score,
     transport,
 )
-from curvilinear_groom.root_throat import arch, lift_axis, rebind, seam_slots, stagger
+from gaussian_hair.root_throat import arch, lift_axis, rebind, seam_slots, stagger
 
 __all__ = [
     "Host",
