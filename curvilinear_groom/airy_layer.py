@@ -575,7 +575,7 @@ def add_airy_layer(
             )
 
         trials, count = [], 0
-        for many in (15, 13, 10, 7):
+        for many in (15, 13, 10, 7) if crescent_range[1] else ():
             groups = np.flatnonzero(size >= many)
             if not len(groups):
                 continue

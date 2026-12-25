@@ -217,6 +217,16 @@ from four tilted directions. Where the thinnest one shows the skin, it draws
 hairs from well covered neighbors across, each one once and by at most 8 mm.
 `finish.covered` lists the hairs and the thin area before and after.
 
+Gathering strays and matching the outline can thin the same rows again. At the
+end `clear_part` moves shafts off the line where they lie across it, and
+`cover_bare` runs once more with `lend`: up to 8.5 % of the hairs, taken from the
+densest places, become second hairs of the follicles beside a gap. No neighbor
+moves. A hair that covers a thin place itself or forms the outline of the crown is
+not lent, so no new gap or notch opens. Hairs on the part line get no second hair and none moves onto the line, so
+the part stays open. Lifting locks can thin a place out once more, so long hair
+ends with two short passes that lend up to 3 % each. `finish.cleared`,
+`finish.lent` and `finish.closed` report all three.
+
 ## Finishing the fibers that are seen
 
 The coupled rods are guides about 3 mm apart. Fibers copied around a guide at a
@@ -305,6 +315,105 @@ little. A free exposure takes the common error, so brightness is not mistaken
 for pigment. `rods.json` records everything under `finish.path_tracer`. Without
 Blender the fit runs uncorrected.
 
+## Locks from single photographs
+
+The direction field averages many views over about 2 mm. Curls and waves differ
+from lock to lock, and their average is a smooth cap or a set of parallel cords.
+Each photograph still shows them. `photo_locks` therefore
+
+1. traces the clearest strands of 36 photographs as streamlines, lifts them onto
+   the visible fitted hair and directs them from root to tip,
+2. keeps the best ones until they cover the head without repeating each other,
+3. divides the hairs into locks of about 36 (90 in long hair) that run side by
+   side, and leads one hair of each lock along the traces it meets,
+4. gathers the others around it. The lock narrows to a tapered tip. 28 % stay on
+   their fitted course 2 mm lower, so a gap between locks shows hair and no skin.
+
+Long hair turns on a larger radius and gathers over 60 mm. Its first 45 mm keep
+their fitted course, so the part and the crown stay as they are. `rods.WAVES`
+holds these settings. `finish.locks` counts traces, locks and moved hairs.
+
+The fitted outline already matches the photographs. `Envelope` measures it around
+the head and down its sides. A long lock that swings more than 2 mm beyond it
+moves inward as a whole at that station (`contain`). Slim locks also thin the edge
+out, so `restore_outline` then brings the hair near the surface back to where the
+outline was. Hair beside the part stays out of both steps, or a notch would open in
+the crown. `finish.locks.outline_mm` holds the mean error before and after.
+
+A lock that would leave the hair in the photographs returns to its fitted course.
+
+In long hair the geometry now holds waves that the fitted roughness stood in for.
+`lobe_without` takes the median angle between fitted hair and traces out of the
+lobe, down to 0.3. Shorter curly hair keeps its fitted roughness. Hairs that run
+parallel with one and the same roughness reflect like a plastic ribbon, so
+
+- `stray` lets every hair leave the course of its lock by about 0.15 mm, in two
+  smooth waves of its own, and neighbors cross at a few degrees,
+- `sheen` in `optics.npz` varies the roughness from hair to hair by up to 19 %.
+  The value depends only on the root, so every level of detail repeats it.
+
+## Whole locks fitted to all views
+
+A trace shows one side of a lock and guesses its depth. `lock_fit` therefore moves
+the locks of curly hair once more, with all training views at once. Each lock is a
+bundle with ten control points for its course and ten for its width. Its hairs keep
+their places in it, and the first millimetres stay on the head. The differentiable
+renderer draws the groom and Adam lowers five errors:
+
+| Term | Compares |
+|---|---|
+| `strands` | mean direction of the visible hairs, with the evidence that placed the guides |
+| `pattern` | lit ridges and dark gaps from 0.6 to 3 mm, without shading |
+| `direction` | direction of single locks, where the photograph shows one clearly |
+| `contrast` | local contrast in five bands |
+| `outline` | hair before backdrop and skin, at 0.4 and 1.6 mm |
+
+`pattern` divides out local contrast, since the light of the photographs is only
+known roughly. Hidden locks have almost no gradient, so the step size is damped
+for them and they rest. The result passes the same checks for contacts and bends as
+every other motion.
+
+`rods` runs 100 steps, lifts curls into places that lack hair (next section, three
+rounds) and fits again for 220 steps. A new curl starts from a guess, and the second
+fit puts it where the photographs show one. Small jobs run a share of these steps.
+
+## Errors located in space
+
+An error image tells where a render is wrong but not how deep. Errors seen from
+all sides meet in one place, as in tomography. `error_volume` fits ellipsoids to
+the error images of the training views, after EViL (see the references of the
+README). A ray collects their exact line integrals, weighted by how close each one
+lies to the surface that the ray sees. The tile renderer supplies that surface:
+expected depth, variance and the light that passes. It also returns, for every
+fiber, its largest visible share in any pixel and the error it is responsible for.
+
+`error_guide` applies this to hair with some differences from the paper:
+
+- Pictures are compared at about 1 px/mm. Single hairs of a video never match.
+- Depth is tolerated within 3 mm, not within 2 % of the distance.
+- Rays end on skin. Nothing behind it can explain an error.
+- A second volume holds only hair that the photographs show before the backdrop
+  and the groom lacks.
+
+`sculpt` alternates between measuring and moving, three times for curly and twice
+for long hair. Every lock proposes 60 random curls for its end. The best one wins,
+takes up the missing hair that it fills, and moves as a whole bundle.
+
+Missing hair alone is a poor guide. Many views show the backdrop behind the same
+place, and locks that only chase it cover more backdrop than gaps. `Balance`
+therefore holds, for every place around the head, how much hair there would lower
+or raise the error of all views together. A lock moves only if that sum is
+positive, and the largest one is the best curl.
+
+After that, 3 % of the fibers, those that no picture shows, move to the follicles
+of fibers with large errors. The count stays the same, and the limits for bends
+and contacts hold for every move. `finish.sculpted` lists both losses, the missing
+area in mm² and the moved hairs of every turn. A turn takes about a minute on a
+desktop GPU and at most 220 of the views.
+
+The volume finds the places. What stands there is a sample of plausible curls and
+not a reconstruction of each lock.
+
 ## Loose hair around the outline
 
 A matte turns thin hair in front of a bright backdrop into nothing. A fit to it
@@ -314,10 +423,11 @@ the backdrop beside them. `airy_layer` runs last and is judged by that
 darkening alone. It replaces a few dense hairs, so the count stays the same:
 
 - **Crescents**: 6 to 15 hairs of one lock leave the surface together, curl
-  away in an open arc, broad at first, and close into a point. About 60 to 100
-  of them for curly hair, up to 60 flatter ones for long hair.
-- **Flyaways**: 1,500 to 2,500 single hairs of 16 to 22 µm radius rise 6 to
-  21 mm off the surface in one long, even arc.
+  away in an open arc, broad at first, and close into a point. Up to 60 for long
+  hair. The outline of curly hair comes from whole locks, see above.
+- **Flyaways**: 2,600 to 3,600 single hairs for long and 400 to 700 for curly
+  hair, of 16 to 22 µm radius, rise 6 to 21 mm off the surface in one long, even
+  arc.
 - **Sweeps**: 6 to 14 hairs of a lock that frames the face, only for combed long
   hair. Most hang a little below their lock across cheek and ear and return to
   it in a wide arc. The others do not turn down behind the ear with it but run

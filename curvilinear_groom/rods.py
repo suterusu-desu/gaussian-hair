@@ -11,14 +11,17 @@ import numpy as np
 from .airy_layer import add_airy_layer, restore_airy, save_airy
 from .config import domain
 from .direct_fit import photograph
+from .error_guide import sculpt
 from .face_frame import gather_strays, hug_ears, match_outline, stagger_turns
 from .fiber_finish import Patterns, apply_finish, fit_finish
 from .fiber_fit import apply_material, fit_material, pigment_reach
 from .follicle_lod import design_count, sample_distribution
 from .light_meter import meter
+from .lock_fit import fit_locks
 from .optical_depth import ScalpChart
-from .part_banks import cover_bare, crown_dip, open_banks, open_part
+from .part_banks import clear_part, cover_bare, crown_dip, open_banks, open_part
 from .path_flux import Host
+from .photo_locks import follow_photographs, lobe_without, stray
 from .refine import load_curves, save_curves
 from .render_residual import residual, shift_pigment
 from .rod_fit import optimize_rods
@@ -135,6 +138,101 @@ def regenerate(job, budgets=None):
         restore_airy(stage / "airy.npz", out)
         apply_material(out, optics)
     return write_lods(job, out, int(model["source_count"]), budgets)
+
+
+# Large waves turn on a larger radius than curls, in broader locks.
+# The crown keeps its fitted shape.
+WAVES = {
+    "hairs": 90,
+    "width": 2.8,
+    "onset": 45.0,
+    "start": 45.0,
+    "reach": 60.0,
+    "pull": 24.0,
+    "bend": 3.5,
+    "even": 4.0,
+    # The fitted outline already matches the photographs. Locks thin out at their
+    # sides, so their outermost hairs may pass it.
+    "contain": 2.0,
+}
+
+
+def close_gaps(groom, host, seed):
+    """Cover what is still thin beside the part of long hair."""
+    return cover_bare(
+        host,
+        groom,
+        np.random.default_rng(seed),
+        reach=62.0,
+        depth=4.0,
+        rounds=8,
+        lend=round(0.03 * len(groom["points"])),
+    )
+
+
+def shape_locks(groom, host, views, optics, *, long, device, effort=1.0):
+    """Form locks after the photographs, then move hair to where errors remain.
+
+    Waves and curls differ from lock to lock. The averaged field cannot show that,
+    single photographs do. `effort` below 1 shortens the work for small jobs.
+    """
+    report = {}
+    report["locks"], lock = follow_photographs(
+        groom, host, views, np.random.default_rng(907), **(WAVES if long else {})
+    )
+    rng = np.random.default_rng(1212)
+    turns = max(1, round((2 if long else 3) * effort))
+    if long:
+        # Lent hairs change the order of the rows.
+        groom["lock"] = lock
+        rough = optics["lattice"][..., 2]
+        rough[:] = lobe_without(rough, report["locks"]["spread_deg"])
+        # Gathering and widening can thin out the rows beside the part.
+        report["cleared"], left = clear_part(host, groom)
+        report["lent"] = cover_bare(
+            host,
+            groom,
+            np.random.default_rng(912),
+            reach=62.0,
+            depth=3.5,
+            rounds=10,
+            lend=round(0.085 * len(groom["points"])),
+            before=left,
+        )
+        apply_material(groom, optics)
+        lock = groom.pop("lock")
+        report["sculpted"] = sculpt(
+            groom, host, optics, views, lock, rng, device=device, most=6.0, times=turns
+        )
+        # Lifted locks leave places behind them.
+        report["closed"] = [close_gaps(groom, host, seed) for seed in (913, 914)]
+        apply_material(groom, optics)
+        return report
+    # Curls cross each other. Only all views together tell where each one runs.
+    apply_material(groom, optics)
+    first, second = (max(2, round(effort * n)) for n in (100, 220))
+    fitted = [fit_locks(groom, lock, host, optics, views, steps=first, device=device)]
+    report["sculpted"] = []
+    for _ in range(turns):
+        # A lock that found its place may rise again.
+        report["sculpted"] += sculpt(
+            groom, host, optics, views, lock, rng, device=device, times=1, tip=0.3
+        )
+    fitted.append(
+        fit_locks(groom, lock, host, optics, views, steps=second, device=device)
+    )
+    report["fitted"] = fitted
+    report["strayed"] = stray(groom, host, np.random.default_rng(1301))
+    optics["sheen"] = np.float32(0.19)
+    apply_material(groom, optics)
+    return report
+
+
+def loose_hair(long):
+    """Amounts of loose hair. Curly hair gets its outline from whole locks."""
+    if long:
+        return {"flyaway_range": (2600, 3600)}
+    return {"crescent_range": (0, 0), "flyaway_range": (400, 700)}
 
 
 def reconstruct(
@@ -364,6 +462,15 @@ def reconstruct(
         finishing["staggered"] = stagger_turns(out, host, np.random.default_rng(905))
         finishing["gathered"] = gather_strays(out, host)
         finishing["matched"] = match_outline(out, host, subset(64))
+    finishing |= shape_locks(
+        out,
+        host,
+        views,
+        intrinsic,
+        long=long,
+        device=job.device,
+        effort=min(1.0, finishing["steps"] / 120),
+    )
     apply_material(out, intrinsic)
     np.savez(stage / "finish.npz", **shape)
     # The design measure is independent of the output budget. Save patch
@@ -384,7 +491,12 @@ def reconstruct(
     # Loose hair is judged against the strands outside the matte, which every
     # fit above has to ignore.
     airy = add_airy_layer(
-        out, host, subset(48), np.random.default_rng(1210), curly=not long
+        out,
+        host,
+        subset(48),
+        np.random.default_rng(1210),
+        curly=not long,
+        **loose_hair(long),
     )
     apply_material(out, intrinsic)
     save_airy(stage / "airy.npz", out)
