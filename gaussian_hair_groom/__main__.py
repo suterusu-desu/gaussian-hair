@@ -1,8 +1,8 @@
 """Reconstruct a strand groom from a calibrated image sequence."""
 
+import json
 from argparse import ArgumentParser
-
-from .pipeline import Pipeline
+from pathlib import Path
 
 
 def main(argv=None):
@@ -11,6 +11,7 @@ def main(argv=None):
         "stage",
         choices=[
             "from-bundle",
+            "views",
             "run",
             "gaussians",
             "head",
@@ -51,7 +52,7 @@ def main(argv=None):
         "--out",
         "--output",
         dest="output",
-        help="New job folder for from-bundle or benchmark",
+        help="New job folder for from-bundle or benchmark, or a new JSON file for views",
     )
     parser.add_argument("--mesh", help="Aligned head mesh (.npz, .glb, .obj) for from-bundle")
     parser.add_argument("--frames", help="Optional RGB uint8 .npy frame stack for from-bundle")
@@ -78,7 +79,45 @@ def main(argv=None):
     parser.add_argument(
         "--budgets", nargs="+", type=int, help="Strand counts to regenerate with lod"
     )
+    parser.add_argument(
+        "--balance-views",
+        action="store_true",
+        help="Use angular camera sampling in a new bundle job",
+    )
+    parser.add_argument(
+        "--crossing", type=float, help="Overlap weight for a new angular job"
+    )
+    parser.add_argument(
+        "--elevation-weight", type=float, help="Elevation balance for a new angular job"
+    )
+    parser.add_argument(
+        "--view-count",
+        type=int,
+        help="Number of training representatives to inspect with views",
+    )
     args = parser.parse_args(argv)
+    if args.stage != "from-bundle" and (
+        args.balance_views
+        or args.crossing is not None
+        or args.elevation_weight is not None
+    ):
+        parser.error("Choose view weights at from-bundle")
+    if args.stage != "views" and args.view_count is not None:
+        parser.error("--view-count applies to views")
+    if args.stage == "views":
+        from .view_sampling import view_report
+
+        report = view_report(
+            args.manifest, 48 if args.view_count is None else args.view_count
+        )
+        text = json.dumps(report, indent=2, allow_nan=False)
+        if args.output:
+            path = Path(args.output)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf8") as output:
+                output.write(text + "\n")
+        print(text)
+        return
     if args.stage == "from-bundle":
         from .bundle import manifest_from_bundle
 
@@ -96,12 +135,17 @@ def main(argv=None):
             training_frames=args.frames,
             mattes=args.mattes,
             masks=args.masks,
+            balance_views=args.balance_views,
+            crossing=args.crossing,
+            elevation_weight=args.elevation_weight,
             extra=extra or None,
         )
         print(target)
         return
     if args.budgets is not None and args.stage != "lod":
         parser.error("--budgets applies to lod")
+    from .pipeline import Pipeline
+
     job = Pipeline(args.manifest, device=args.device, blender=args.blender)
     folder = job.root / "refined" if args.refined else job.root
     if args.refined and args.stage not in ("export", "motion", "check"):

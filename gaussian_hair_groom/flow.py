@@ -193,6 +193,9 @@ def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
     ids = list(ids)
     x = np.asarray(splats["x"], "f4")
     sight = Sight(mesh, splats, 3.0 * scale)
+    # The calibrated plan already chose distinct directions. A tangent plane
+    # constrains an axis once, regardless of the photometric mass it represents.
+    # Suppress nearly coincident rays even if they came from separate paths.
     weights = spread(capture.W[ids])
 
     def view(item):

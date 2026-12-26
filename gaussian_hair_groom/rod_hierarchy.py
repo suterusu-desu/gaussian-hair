@@ -14,6 +14,7 @@ from .rod_clusters import classify, ribbons, sheet_graph
 from .rod_fit import camera_batches, contact
 from .rod_geometry import distances, respace, signed_mask, spline_basis, upsample
 from .strand_fit import Strands, angular_loss
+from .view_sampling import representative_indices
 
 
 def intervals(view, center):
@@ -234,7 +235,7 @@ def fit_hierarchy(
         # lets camera support, axial alignment and contact correct the lift.
         if step == steps // 2 and relief_strength:
             deformed = dense + upsample(delta.detach().cpu().numpy(), k).astype("f")
-            pick = np.linspace(0, len(photos) - 1, min(len(photos), 72), dtype=int)
+            pick = representative_indices(views, 72)
             measurements = project_valleys(
                 send(deformed), [photos[j] for j in pick], 17 if long else 9
             )
@@ -265,7 +266,7 @@ def fit_hierarchy(
                 + edge * (10 if long else 12)
                 + direction * (2.25 if long else 2.7)
             )
-            (loss / batch).backward()
+            (loss * views[j].get("camera_share", 1.0) / batch).backward()
             history.append(torch.cat((ridges, edge[None], direction[None])).detach())
         edge = p.diff(dim=1)
         strain = ((edge.norm(dim=2) - length) / length).square().mean()

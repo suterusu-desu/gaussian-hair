@@ -38,6 +38,27 @@ gaussian-hair-groom from-bundle bundle --mesh head.npz --out job --frames rgb.np
 
 If the bundle already includes saved `frames/` (or `mattes/`), omit `--frames` / `--mattes` and `from-bundle` packs them automatically. The same helper is available in Python as `gaussian_hair.bundle.manifest_from_bundle`.
 
+## Multiple orbits and elevations
+
+Opt in when converting a calibrated bundle to give a short tilted pass a say in the fit, even when a level pass has many more frames.
+
+```sh
+gaussian-hair-groom from-bundle bundle --mesh head.npz --out job --frames rgb.npy --rods --balance-views --crossing 0.10 --elevation-weight 0.15
+gaussian-hair-groom views job/capture.json --view-count 24 --out views.json
+```
+
+The Python equivalent is `manifest_from_bundle(..., balance_views=True, crossing=0.10, elevation_weight=0.15)`. Setting either weight enables the schedule. With `--balance-views` alone, the converter uses the bundle's settings and defaults missing weights to zero. Explicit zero overrides the recorded value. Without any of these options, jobs keep their previous index-based selection and uniform photometric weights.
+
+The balance option requires a version of `gaussian-capture` that exports `angular_weights` during conversion. The converter records the per-camera path labels and world vertical in `scene.npz`, and the positive training probabilities and calibration identity under `view_sampling` in `capture.json`. Reading the schedule and running `views` only require NumPy. Recreate the job if you change its training split, path labels, camera extrinsics or world vertical.
+
+- Each path starts with equal mass. Similar directions within a path share evidence so a pause does not dominate a pass. The input metadata can use sparse integer path IDs or string labels. A bundle with no labels is one path.
+- `--elevation-weight` between 0 and 1 shifts mass toward sparse elevation bands. `--crossing` from 0 up to, but excluding, 1 shifts mass toward directions where different paths overlap. Disjoint paths receive no crossing bonus. A near-vertical traverse may receive a substantial share even with few frames. Inspect the report before increasing either weight.
+- The selector starts with a measured representative of every path. For smaller budgets it keeps the highest-mass paths. It adds poorly represented directions and recenters each group on a real training camera. No interpolation fills unseen directions. A representative inherits the probability of nearby training rows on the same path. If an entire path is omitted, the remaining paths are normalized again.
+- The report lists original camera rows, elevations, path counts and probability shares. `nearest_view_deg` describes the angular distance from each training optical axis to its nearest selected axis across all paths. This is a coverage diagnostic. It does not measure hair visibility or image quality. The report reads no photographs and requires a new filename if written to disk.
+- The direct, strand and rod solvers use mean-one `camera_share` factors on image losses, including rod hierarchy, pigment, finishing and follicle fitting. Camera batches still contain distinct views. Elasticity, smoothness and contact keep their original units. Direction triangulation uses the angular camera subset and suppresses nearly coincident rays across paths. It gives a single image tangent one geometric constraint even when that photograph represents several training rows. Manual `flow_views` still takes precedence.
+
+Reserved cameras never contribute to selection or probabilities. A training-only fit can still inherit information present in an upstream splat field. Keep evaluation views out of that field when independent validation matters.
+
 ## Units and axes
 
 Everything is in millimeters. X points right, Y points down and Z points back, so a camera in front of the face looks along +Z. Pixel centers sit at half-integers, which puts the center of the first pixel at (0.5, 0.5).

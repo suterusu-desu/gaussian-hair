@@ -339,7 +339,11 @@ def fit_material(
         err = 0
         for j in indices:
             rendered = image(q, i, photos[j], radius, strength, mip, data, light, basis)
-            loss = photo_loss(rendered, photos[j]) / batch
+            loss = (
+                photo_loss(rendered, photos[j])
+                * views[j].get("camera_share", 1.0)
+                / batch
+            )
             loss.backward()
             err = err + loss.detach()
         reg = regularization(local, trend, light, progress, reading)

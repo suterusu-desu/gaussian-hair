@@ -22,6 +22,7 @@ from .flow import tangents
 from .hair_splat import projected_nodes, rasterize
 from .hair_volume import project, validate_views
 from .raycast import EmbreeScene, TriangleMesh, cast
+from .view_sampling import camera_shares, select_views
 
 
 class Solid:
@@ -403,9 +404,8 @@ def fit(capture, scalp, probe, initial, out, device, train, hold, steps, options
         raise ValueError("Invalid strand fit options")
     skip = set(o.pop("skip", []))
     usable = [i for i in train if i not in skip]
-    rows = np.asarray(usable)[
-        np.linspace(0, len(usable) - 1, min(o["views"], len(usable)), dtype=int)
-    ].tolist()
+    rows = select_views(capture, usable, o["views"])
+    shares = dict(zip(rows, camera_shares(capture, rows), strict=True))
 
     def prepare(ids, size):
         with ThreadPoolExecutor(8) as pool:
@@ -428,7 +428,12 @@ def fit(capture, scalp, probe, initial, out, device, train, hold, steps, options
         8 * scale,
         float(v[:, 1].max() - 4 * scale),
     ).to(device)
-    hull = Hull(capture, scalp, scalp.volume, rows[:: max(1, len(rows) // 32)])
+    hull_rows = (
+        select_views(capture, rows, 32)
+        if getattr(capture, "view_plan", None) is not None
+        else rows[:: max(1, len(rows) // 32)]
+    )
+    hull = Hull(capture, scalp, scalp.volume, hull_rows)
     lines = [
         respace(p, o["spacing_mm"]) for p in prepare_guides(initial["curves"], scale)
     ]
@@ -545,8 +550,7 @@ def fit(capture, scalp, probe, initial, out, device, train, hold, steps, options
             o["coverage"] * value[0] + o["photo"] * value[1] + o["stray"] * away
         )
         error = (
-            image_error
-            + o["direction"] * value[2]
+            shares[i] * (image_error + o["direction"] * value[2])
             + o["turn"] * turning(x, strands, o["spacing_mm"])
             + 0.002 * size.square().mean()
         )

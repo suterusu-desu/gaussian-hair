@@ -41,6 +41,7 @@ from .rod_geometry import (
 )
 from .rod_hierarchy import projection
 from .scalp_uv import sphere_dir_to_uv
+from .view_sampling import representative_indices
 
 PATTERNS = ("blend", "width", "swing", "gather", "curl", "wave", "lift", "hook")
 # Gain at rest and its bounds. Curl, wave and lift are in mm, the rest fractions.
@@ -812,7 +813,7 @@ def fit_finish(
     def load(cam):
         return {k: a.to(device) if torch.is_tensor(a) else a for k, a in cam.items()}
 
-    pick = np.linspace(0, len(views) - 1, min(24, len(views)), dtype=int)
+    pick = representative_indices(views, 24)
     spread = point_spread([views[j] for j in pick])
     bias = None if bias is None else send(bias)
     field = base.new_zeros(
@@ -828,7 +829,7 @@ def fit_finish(
             patterns,
             resting.flatten(0, 1),
             lambda q, c: render(q, edges, radii, optical, c, light, basis)[..., 0],
-            photos,
+            [photos[j] for j in representative_indices(views, 72)],
             center,
             load=load,
             device=device,
@@ -880,15 +881,16 @@ def fit_finish(
         for j in chosen:
             # Each graph is released before the next one, as memory is short.
             photo = load(photos[j])
+            share = views[j].get("camera_share", 1.0)
             turn = follow(leaf, edges, photo)
-            (turn * scale[-1] / batch).backward()
+            (turn * scale[-1] * share / batch).backward()
             image = render(leaf, edges, radii, optical, photo, light, basis)
             # Only whole locks can widen the solid hair. The amounts of loose hair
             # must not pay for them.
-            wide = widening(image, photo) * hold / batch
+            wide = widening(image, photo) * hold * share / batch
             push += torch.autograd.grad(wide, leaf, retain_graph=True)[0]
             terms = compare(image, photo, spread=spread, bias=bias)
-            ((terms @ scale[:-1]) / batch).backward()
+            ((terms @ scale[:-1]) * share / batch).backward()
             terms = torch.cat((terms, turn[None]))
             rows = rows + terms.detach() / batch
         # Prefer the least change that explains the photographs.

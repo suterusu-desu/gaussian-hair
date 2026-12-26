@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 
+from .view_sampling import ViewPlan
+
 
 def project(x, W, K):
     camera = x @ W[:3, :3].T + W[:3, 3]
@@ -139,6 +141,7 @@ class Capture:
             raise ValueError("Expected RGB byte frames")
         with np.load(root / meta["scene_npz"]) as scene:
             self.W, self.K = scene["W"], scene["K"]
+            self.view_plan = ViewPlan.from_scene(scene, meta)
         if (
             self.W.shape[1:] not in ((3, 4), (4, 4))
             or self.K.shape[1:] != (3, 3)

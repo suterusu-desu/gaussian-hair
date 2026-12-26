@@ -27,6 +27,7 @@ from .fiber_fit import display
 from .photo_locks import middles
 from .rod_fit import camera_batches
 from .rod_geometry import distances, spline_basis
+from .view_sampling import representative_indices
 
 TERMS = ("strands", "pattern", "direction", "contrast", "outline")
 KNOTS = 10
@@ -155,7 +156,7 @@ def fit_locks(
         logs = eye.log_luminance(cam["rgb"].float())
         cam["ridges"] = ridges(logs, inside, cam["px"]).half()
         photos.append({k: a.cpu() if torch.is_tensor(a) else a for k, a in cam.items()})
-    pick = np.linspace(0, len(views) - 1, min(24, len(views)), dtype=int)
+    pick = representative_indices(views, 24)
     spread = point_spread([views[j] for j in pick])
     solver = torch.optim.Adam(
         [{"params": [bundles.knots]}, {"params": [bundles.pinch]}], lr=lr, eps=1e-9
@@ -185,7 +186,7 @@ def fit_locks(
                     outline(image, cam),
                 )
             )
-            ((terms @ scale) / batch).backward()
+            ((terms @ scale) * views[j].get("camera_share", 1.0) / batch).backward()
             row = row + terms.detach() / batch
         # The least change that explains the photographs, and no new wiggles.
         reg = 1.5e-4 * bundles.knots.square().sum(2).mean()

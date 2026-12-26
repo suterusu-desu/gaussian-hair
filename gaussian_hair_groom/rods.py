@@ -37,6 +37,7 @@ from .rod_packing import settle_rods
 from .rod_skin import synthesize
 from .root_fit import fit_distribution
 from .strand_fit import Solid
+from .view_sampling import subset_photographs, weight_photographs
 
 
 def hosts(job, scalp):
@@ -337,11 +338,10 @@ def reconstruct(
     with ThreadPoolExecutor(max_workers=4) as workers:
         views = list(workers.map(observation, job.train))
 
+    weight_photographs(job.capture, job.train, views)
+
     def subset(n):
-        return [
-            views[i]
-            for i in np.linspace(0, len(views) - 1, min(n, len(views)), dtype=int)
-        ]
+        return subset_photographs(job.capture, job.train, views, n)
 
     seed = reduce_guides(
         g, head, chart, subset(42), field=field, count=count, stations=stations

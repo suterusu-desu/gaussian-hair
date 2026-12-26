@@ -12,6 +12,7 @@ from .flow import tangents
 from .hair_splat import rasterize
 from .raycast import cast
 from .strand_fit import Hull, Strands, coverage, topology
+from .view_sampling import representative_indices, weight_photographs
 
 
 def photograph(capture, scalp, index):
@@ -49,8 +50,10 @@ def photograph(capture, scalp, index):
 
 
 def observations(capture, scalp, rows, workers=4):
+    rows = list(rows)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(lambda i: photograph(capture, scalp, i), rows))
+        views = list(pool.map(lambda i: photograph(capture, scalp, i), rows))
+    return weight_photographs(capture, rows, views)
 
 
 def samples(p, u):
@@ -188,6 +191,12 @@ def train_view(view, device):
 
 def hull_for(views, volume):
     hull = Hull.__new__(Hull)
+    # Index strides can lose an entire short path after the first selection.
+    # Preserve the historical stride for jobs without calibrated view mass.
+    if views and "camera_share" in views[0]:
+        views = [views[i] for i in representative_indices(views, 24)]
+    else:
+        views = views[:: max(1, len(views) // 24)]
     hull.views = [
         (
             v["W"],
@@ -195,7 +204,7 @@ def hull_for(views, volume):
             cv2.dilate(v["matte"].astype("f4"), np.ones((5, 5), "u1")),
             v["depth"],
         )
-        for v in views[:: max(1, len(views) // 24)]
+        for v in views
     ]
     hull.volume = volume
     return hull
@@ -477,11 +486,9 @@ def optimize(
         direct = field_loss(dx, axes) if axes is not None else x.new_zeros(())
         if measured is not None:
             direct = direct + 0.85 * field_loss(dx, measured)
+        measured_loss = photo + 10 * cov + 3 * away + angle_weight * angle
         loss = (
-            photo
-            + 10 * cov
-            + 3 * away
-            + angle_weight * angle
+            view.get("camera_share", 1.0) * measured_loss
             + turn_weight * turn
             + direction_weight * direct
         )

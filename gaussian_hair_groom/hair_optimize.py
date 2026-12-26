@@ -14,6 +14,7 @@ from scipy.ndimage import gaussian_filter1d
 from .hair_fit import Scalp, overlay
 from .hair_splat import render
 from .hair_volume import Capture, Volume, validate_views
+from .view_sampling import camera_shares
 
 
 def prepare(capture, scalp, i, size, device):
@@ -94,6 +95,7 @@ def optimize(
             or not size <= fine <= 1024
         ):
             raise ValueError("Invalid resolution or batch")
+    shares = dict(zip(train, camera_shares(capture, train), strict=True))
     views = {i: prepare(capture, scalp, i, size, device) for i in train + hold}
     detail = {}
     rng = np.random.default_rng(6081)
@@ -200,7 +202,7 @@ def optimize(
         # One view at a time. The mean gradient is unchanged and only a single
         # image graph is held, which matters with several hundred long guides.
         for i in rows:
-            error = evaluate(i)[0] @ tensor([1, 0.55, 0.8]) / len(rows)
+            error = evaluate(i)[0] @ tensor([1, 0.55, 0.8]) * shares[i] / len(rows)
             if not torch.isfinite(error):
                 raise ValueError("Non-finite splatting loss")
             error.backward(retain_graph=True)

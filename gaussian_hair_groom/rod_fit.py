@@ -156,7 +156,9 @@ def optimize_rods(
                 + angle_weight * angular
                 + 0.32 * outside
             )
-            (loss / batch).backward()
+            # Keep distinct cameras per update. Only measured image terms
+            # carry importance, leaving the elastic energy in physical units.
+            (loss * v.get("camera_share", 1.0) / batch).backward()
             history.append(
                 torch.stack([photo_loss, silhouette, angular, outside]).detach()
             )

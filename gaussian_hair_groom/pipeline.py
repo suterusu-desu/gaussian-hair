@@ -23,6 +23,7 @@ from .hair_volume import Capture, Volume, validate_views
 from .hair_wisps import split_ends
 from .raycast import EmbreeScene, TriangleMesh
 from .strand_clearance import Probe
+from .view_sampling import select_views, subset_photographs
 
 
 def excluded_seats(mesh, probe, points, radii, *, body=None):
@@ -164,13 +165,11 @@ class Pipeline:
         )
 
     def views(self, count):
-        return np.asarray(self.train)[
-            np.linspace(0, len(self.train) - 1, min(count, len(self.train)), dtype=int)
-        ].tolist()
+        return select_views(getattr(self, "capture", None), self.train, count)
 
     def flow(self):
         """Measure strand directions in the training photographs."""
-        from .flow import disagreement, measure
+        from .flow import disagreement, measure, spread
 
         a = self.field()
         width = np.ptp(self.mesh["vertices"][domain(self.mesh)[0], 0])
@@ -181,6 +180,8 @@ class Pipeline:
         found = measure(self.capture, self.mesh, a, rows, scale)
         np.savez(self.root / "flow.npz", **found)
         report = {"manifest": self.tag, "views": rows, "points": len(found["x"])}
+        if getattr(self.capture, "view_plan", None) is not None:
+            report["direction_support"] = spread(self.capture.W[rows]).tolist()
         # Keep raw rod jobs blind to validation photographs, including diagnostics.
         if self.meta.get("rods") is None:
             axes = np.linalg.eigh(a["cov"][found["index"]])[1][:, :, 2]
@@ -685,10 +686,7 @@ class Pipeline:
         del solid
         centers, report["physical"] = parents(data, load(fitted), host, long=long)
         del data
-        sample = [
-            views[i]
-            for i in np.linspace(0, len(views) - 1, min(len(views), 68), dtype=int)
-        ]
+        sample = subset_photographs(self.capture, rows, views, 68)
         del views
         report["polish"] = polish(host, centers, sample, strength=1.18)
         if long:
@@ -760,12 +758,7 @@ class Pipeline:
                 training = observations(
                     self.capture,
                     s,
-                    [
-                        train[i]
-                        for i in np.linspace(
-                            0, len(train) - 1, min(len(train), 68), dtype=int
-                        )
-                    ],
+                    select_views(self.capture, train, 68),
                 )
         options = dict(self.meta.get("drape", {}))
         start = options.pop("start_mm", float(s.v[:, 1].max()) - 12 * s.config.scale)

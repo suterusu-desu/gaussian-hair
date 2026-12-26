@@ -7,6 +7,7 @@ import numpy as np
 from numba import njit
 
 from .optical_depth import ease
+from .view_sampling import representative_indices
 
 
 def projected_area(x, view, *, heading=False):
@@ -307,9 +308,7 @@ def compare_siblings(parts, selected, views):
     live = np.zeros(len(p), bool)
     live[selected] = True
     gain = np.zeros(len(p))
-    views = [
-        views[j] for j in np.linspace(0, len(views) - 1, min(26, len(views)), dtype=int)
-    ]
+    views = [views[j] for j in representative_indices(views, 26)]
     for v in views:
         m = v["matte"].astype("f")
         field, pixel, amount = _masses(

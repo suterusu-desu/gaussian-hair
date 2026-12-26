@@ -127,6 +127,42 @@ def test_actual_accumulated_fit_and_packing():
     assert np.isfinite(settled).all()
 
 
+def test_camera_mass_changes_fit_without_moving_roots_or_repeating_cameras():
+    p = np.array(
+        [[[x, y, 4.0] for y in np.linspace(-1, 1, 9)] for x in (0.4, 1.2, 2.5)], "f"
+    )
+    seed = {"rest": p, "feather": np.ones(3), "normal": np.tile([1.0, 0, 0], (3, 1))}
+    a = np.ones((14, 14), "f")
+
+    def fit(sign):
+        photos = []
+        for side in (-1, 1):
+            for _ in range(4):
+                mask = np.roll(np.pad(a[3:-3, 3:-3], 3), 3 * side, axis=1)
+                photos.append(
+                    {
+                        "camera_share": 1 + sign * side * 0.95,
+                        "K": np.array([[6.0, 0, 7], [0, 6, 7], [0, 0, 1]], "f"),
+                        "W": np.eye(4, dtype="f"),
+                        "matte": mask,
+                        "depth": 9 * a,
+                        "rgb": np.full((14, 14, 3), 55, "u1"),
+                        "weight": a * 0.5,
+                        "axis": np.dstack((a, a * 0)),
+                    }
+                )
+        model, stats = optimize_rods(
+            seed, photos, plane(), device="cpu", steps=2, modes=4
+        )
+        assert stats["visits"] == [2] * len(photos)
+        np.testing.assert_array_equal(model["points"][:, 0], p[:, 0])
+        return model["points"]
+
+    left = fit(-1)
+    right = fit(1)
+    assert np.mean(right[:, -1, 0]) > np.mean(left[:, -1, 0])
+
+
 def test_fair_corner_and_optical_taper():
     p = np.zeros((2, 40, 3))
     p[:, :, 0] = np.arange(40)

@@ -294,12 +294,13 @@ def fit_distribution(
             v = photos[j]
             img = render_allocation(paths, width, pop, arc, v, edges)
             loss = allocation_loss(img, v)
-            ((loss @ loss_weights) / batch).backward()
+            share = views[j].get("camera_share", 1.0)
+            ((loss @ loss_weights) * share / batch).backward()
             depth = loss.new_zeros(())
             if v["overhead"] > 0:
                 exposed = render_allocation(paths, width, 0.22 * pop, arc, v, edges)
                 depth = partial_transmission(exposed, v, 0.22) * v["overhead"]
-                (0.38 * depth / batch).backward()
+                (0.38 * depth * share / batch).backward()
             losses = losses + torch.cat((loss.detach(), depth.detach()[None]))
         prior = params.square().mean()
         smooth = sum(params.diff(dim=i).square().mean() for i in (0, 1))

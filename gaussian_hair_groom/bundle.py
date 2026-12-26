@@ -19,7 +19,7 @@ def is_splat_bundle(path: str | Path) -> bool:
         return False
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return False
     return isinstance(data, dict) and data.get("schema") == BUNDLE_SCHEMA
 
@@ -169,6 +169,9 @@ def manifest_from_bundle(
     masks: str | Path | None = None,
     train: list[int] | None = None,
     hold: list[int] | None = None,
+    balance_views: bool = False,
+    crossing: float | None = None,
+    elevation_weight: float | None = None,
     extra: dict[str, Any] | None = None,
 ) -> Path:
     """Create a `gaussian-hair` job manifest backed by a `gaussian-capture` splat-bundle.
@@ -177,19 +180,62 @@ def manifest_from_bundle(
     with the fields that the hair stages need. If `training_frames` (or `mattes`) is omitted
     and the bundle carries per-view image files, they are packed into `training_frames.npy`
     (and `mattes.npy`) automatically. A bundle that does not say which views its splats were
-    fitted to is assumed to have used `train`.
+    fitted to is assumed to have used `train`. Set `balance_views` or either
+    weight to schedule calibrated training directions. The schedule is stored
+    in the job so the fitting stages do not need the capture package.
     """
     data = load_splat_bundle(bundle_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    np.savez(out / "scene.npz", W=data["W"], K=data["K"])
     splits = data.get("splits", {})
-    n_views = int(len(data["W"]))
+    n_views = len(data["W"])
     if train is None:
         train = list(splits.get("train", range(max(1, n_views - 1))))
     if hold is None:
         hold = list(splits.get("val", splits.get("hold", [n_views - 1])))
+    metadata = data["manifest"].get("metadata", {})
+    take_ids = np.asarray(metadata.get("take_ids", np.zeros(n_views, dtype=int)))
+    up = np.asarray(metadata.get("world_up", [0.0, -1.0, 0.0]), dtype=float)
+    if take_ids.shape != (n_views,) or take_ids.dtype.kind not in "iuU":
+        raise ValueError("Expected one path label per camera")
+    if up.shape != (3,) or not 0 < np.linalg.norm(up) < np.inf:
+        raise ValueError("Invalid camera world vertical")
+    schedule = None
+    if balance_views or crossing is not None or elevation_weight is not None:
+        from .view_sampling import prepare_schedule
+
+        if not set(train) <= set(splits.get("train", train)) or set(train).intersection(
+            hold
+        ):
+            raise ValueError(
+                "Angular sampling requires training cameras outside the evaluation split"
+            )
+        if any(
+            set(train).intersection(rows)
+            for key, rows in splits.items()
+            if key != "train"
+        ):
+            raise ValueError("Reserved views are not training cameras")
+        if extra and set(extra).intersection(
+            {"train", "hold", "view_sampling", "scene_npz"}
+        ):
+            raise ValueError("Extra settings cannot replace the scheduled camera split")
+        schedule = prepare_schedule(
+            data["W"],
+            take_ids,
+            up,
+            train,
+            crossing=(metadata.get("crossing") or 0.0)
+            if crossing is None
+            else crossing,
+            elevation=metadata.get("elevation_weight", 0.0)
+            if elevation_weight is None
+            else elevation_weight,
+        )
+    np.savez(
+        out / "scene.npz", W=data["W"], K=data["K"], take_ids=take_ids, world_up=up
+    )
     np.savez(
         out / "splats.npz", **hair_field(data["splats"], splits.get("train", train))
     )
@@ -198,7 +244,7 @@ def manifest_from_bundle(
         pp = Path(p)
         try:
             return pp.resolve().relative_to(out.resolve()).as_posix()
-        except Exception:
+        except ValueError:
             return pp.resolve().as_posix()
 
     manifest: dict[str, Any] = {
@@ -209,6 +255,8 @@ def manifest_from_bundle(
         "train": [int(i) for i in train],
         "hold": [int(i) for i in hold],
     }
+    if schedule is not None:
+        manifest["view_sampling"] = schedule
     if training_frames is not None:
         manifest["training_frames"] = _rel(training_frames)
     elif data.get("frames"):

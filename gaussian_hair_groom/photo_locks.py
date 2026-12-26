@@ -19,6 +19,7 @@ from scipy.spatial import cKDTree
 from .face_frame import displace
 from .optical_depth import ease, unit
 from .rod_geometry import distances
+from .view_sampling import representative_indices
 
 
 @dataclass
@@ -701,7 +702,7 @@ def follow_photographs(groom, host, views, rng, *, count=36, checks=30, **option
         return none, np.full(len(points), -1)
     traces = choose(found)
     spread = off_course(points[::2], traces)
-    some = np.linspace(0, len(views) - 1, min(checks, len(views)), dtype=int)
+    some = representative_indices(views, checks)
     seen = [views[i] for i in some]
     stats, locks = bundle_along(groom, host, traces, seen, rng, **options)
     return {**stats, "spread_deg": spread}, locks
