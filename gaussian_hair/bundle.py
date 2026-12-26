@@ -109,6 +109,56 @@ def hair_field(splats: dict[str, Any], train: list[int]) -> dict[str, Any]:
     return out
 
 
+def _pack_image_paths(paths: list[Path], dst: Path, *, as_rgb: bool) -> str:
+    """Pack a sequence of bundle image files into a single contiguous uint8 `.npy` array."""
+    if not paths:
+        raise ValueError("Cannot pack an empty image list")
+    missing = [str(p) for p in paths if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing bundle image files: {missing[0]}")
+    try:
+        from PIL import Image
+
+        arrays = []
+        for p in paths:
+            with Image.open(p) as im:
+                if as_rgb:
+                    arr = np.asarray(im.convert("RGB"), dtype=np.uint8)
+                else:
+                    raw = np.asarray(im, dtype=np.uint8)
+                    if raw.ndim == 3 and raw.shape[2] == 4:
+                        arr = raw[:, :, 3]
+                    elif raw.ndim == 3:
+                        arr = np.asarray(im.convert("L"), dtype=np.uint8)
+                    else:
+                        arr = raw
+            arrays.append(arr)
+    except ImportError:
+        import cv2
+
+        arrays = []
+        for p in paths:
+            flag = cv2.IMREAD_COLOR if as_rgb else cv2.IMREAD_UNCHANGED
+            raw = cv2.imread(str(p), flag)
+            if raw is None:
+                raise OSError(f"Failed to read bundle image: {p}")
+            if as_rgb:
+                arr = cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
+            elif raw.ndim == 3 and raw.shape[2] == 4:
+                arr = raw[:, :, 3]
+            elif raw.ndim == 3:
+                arr = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+            else:
+                arr = raw
+            arrays.append(arr.astype(np.uint8, copy=False))
+    shapes = {a.shape for a in arrays}
+    if len(shapes) != 1:
+        raise ValueError(f"Inconsistent bundle image shapes: {sorted(shapes)}")
+    stacked = np.stack(arrays, axis=0)
+    np.save(dst, stacked)
+    return dst.name
+
+
 def manifest_from_bundle(
     bundle_dir: str | Path,
     *,
@@ -124,8 +174,10 @@ def manifest_from_bundle(
     """Create a `gaussian-hair` job manifest backed by a `gaussian-capture` splat-bundle.
 
     Copies the cameras into `scene.npz` and the splats into `splats.npz` inside `out_dir`,
-    with the fields that the hair stages need. A bundle that does not say which views its
-    splats were fitted to is assumed to have used `train`.
+    with the fields that the hair stages need. If `training_frames` (or `mattes`) is omitted
+    and the bundle carries per-view image files, they are packed into `training_frames.npy`
+    (and `mattes.npy`) automatically. A bundle that does not say which views its splats were
+    fitted to is assumed to have used `train`.
     """
     data = load_splat_bundle(bundle_dir)
     out = Path(out_dir)
@@ -159,8 +211,16 @@ def manifest_from_bundle(
     }
     if training_frames is not None:
         manifest["training_frames"] = _rel(training_frames)
+    elif data.get("frames"):
+        manifest["training_frames"] = _pack_image_paths(
+            list(data["frames"]), out / "training_frames.npy", as_rgb=True
+        )
     if mattes is not None:
         manifest["mattes"] = _rel(mattes)
+    elif data.get("mattes"):
+        manifest["mattes"] = _pack_image_paths(
+            list(data["mattes"]), out / "mattes.npy", as_rgb=False
+        )
     if masks is not None:
         manifest["masks"] = _rel(masks)
     if extra:

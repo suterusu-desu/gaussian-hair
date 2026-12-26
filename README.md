@@ -27,19 +27,20 @@ python -m pip install -e ".[fit]"
 - Calibrated multi-view images covering the full head (`training_frames`, `scene_npz`).
 - Hair coverage mattes (supplied alpha masks work best, or built-in `chroma`/`dark` modes).
 - A registered collision head mesh (`.npz`, `.glb`, or `.obj`) in the same millimeter frame and neutral pose. Because a 3 mm head offset visibly shifts the hairline, run `gaussian-hair head capture.json` before solving to check bare-skin alignment ([head mesh contract](docs/CAPTURE.md#the-head-mesh)).
-- Optional upstream Gaussian splats (`splats.npz` or a `gaussian-capture` bundle via `gaussian_hair.bundle.manifest_from_bundle`). If omitted, the first stage fits a coarser field automatically.
+- Optional upstream Gaussian splats (`splats.npz` or a `gaussian-capture` bundle via `gaussian-hair from-bundle`). If omitted, the first stage fits a coarser field automatically.
 
 **How we validated it:** our own builds generated turnaround views of an invented character with an image model, turned them into 720 × 720 multi-view turntable clips with a video model, fitted the splats and neutral head mesh, and solved 94k-strand grooms with 0 skin contacts (for example, 271 calibrated frames and 335k hair splats). Real filmed footage has not yet been tested end-to-end.
 
 ## Run
 
-Describe the job in `capture.json` (see [Prepare a capture](docs/CAPTURE.md) or generate it from a `gaussian-capture` bundle via `manifest_from_bundle`), then run:
+Describe the job in `capture.json` (see [Prepare a capture](docs/CAPTURE.md)), or generate it directly from a `gaussian-capture` / `gaussian-head` `splat-bundle`, then run:
 
 ```sh
-gaussian-hair head capture.json
-gaussian-hair run capture.json --device cuda
-gaussian-hair export capture.json --blender blender
-gaussian-hair package capture.json
+gaussian-hair from-bundle path/to/bundle --mesh head.npz --out job --rods
+gaussian-hair head job/capture.json
+gaussian-hair run job/capture.json --device cuda
+gaussian-hair export job/capture.json --blender blender
+gaussian-hair package job/capture.json
 ```
 
 `run` writes the checked strand archive (`groom.npz`); `export` writes editable `.blend`, `.abc`, `.glb`, and LSS line buffers ([output files](docs/OUTPUT.md)); `package` builds the compact real-time asset (`groom.cgb`, 960 pre-solved Cosserat simulation rods, hair cards, and 64³ shadow volume — see [docs/REALTIME.md](docs/REALTIME.md)).

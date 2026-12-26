@@ -5,11 +5,12 @@ from argparse import ArgumentParser
 from .pipeline import Pipeline
 
 
-def main():
+def main(argv=None):
     parser = ArgumentParser(description=__doc__)
     parser.add_argument(
         "stage",
         choices=[
+            "from-bundle",
             "run",
             "gaussians",
             "head",
@@ -34,7 +35,10 @@ def main():
             "benchmark",
         ],
     )
-    parser.add_argument("manifest")
+    parser.add_argument(
+        "manifest",
+        help="Path to capture.json, or a gaussian-capture splat-bundle directory for from-bundle",
+    )
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument(
         "--blender",
@@ -43,7 +47,26 @@ def main():
     )
     parser.add_argument("--plates", default="plates", help="Folder of plates to score")
     parser.add_argument("--truth", help="Known groom archive for benchmark")
-    parser.add_argument("--output", help="New job folder for benchmark")
+    parser.add_argument(
+        "--out",
+        "--output",
+        dest="output",
+        help="New job folder for from-bundle or benchmark",
+    )
+    parser.add_argument("--mesh", help="Aligned head mesh (.npz, .glb, .obj) for from-bundle")
+    parser.add_argument("--frames", help="Optional RGB uint8 .npy frame stack for from-bundle")
+    parser.add_argument("--mattes", help="Optional hair matte .npy stack for from-bundle")
+    parser.add_argument("--masks", help="Optional separate scalp/exclude mask archive for from-bundle")
+    parser.add_argument(
+        "--matte-mode",
+        choices=["supplied", "chroma", "dark"],
+        help="Matte mode written into capture.json by from-bundle",
+    )
+    parser.add_argument(
+        "--rods",
+        action="store_true",
+        help="Enable optical-rod final fitting (`rods: {}`) in capture.json for from-bundle",
+    )
     parser.add_argument(
         "--recipe", help="Training-view lock and arc annotations for refine"
     )
@@ -55,7 +78,28 @@ def main():
     parser.add_argument(
         "--budgets", nargs="+", type=int, help="Strand counts to regenerate with lod"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.stage == "from-bundle":
+        from .bundle import manifest_from_bundle
+
+        if not args.mesh or not args.output:
+            parser.error("from-bundle requires --mesh and --out")
+        extra = {}
+        if args.matte_mode:
+            extra["matte_mode"] = args.matte_mode
+        if args.rods:
+            extra["rods"] = {}
+        target = manifest_from_bundle(
+            args.manifest,
+            mesh=args.mesh,
+            out_dir=args.output,
+            training_frames=args.frames,
+            mattes=args.mattes,
+            masks=args.masks,
+            extra=extra or None,
+        )
+        print(target)
+        return
     if args.budgets is not None and args.stage != "lod":
         parser.error("--budgets applies to lod")
     job = Pipeline(args.manifest, device=args.device, blender=args.blender)

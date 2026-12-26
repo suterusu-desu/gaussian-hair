@@ -30,15 +30,13 @@ This is a complete example.
 | `splats` | Optional. An existing Gaussian field of the hair. See [splats](#splats). Without it the first stage fits one. |
 | `rods` | Optional. `{}` turns on [optical rods](RODS.md), our best final fit. It needs an NVIDIA graphics card. |
 
-Already have a bundle from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture)? This writes the file for you.
+Already have a bundle from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture) (or `gaussian-head export-bundle`)? Generate a ready-to-run job directory from the CLI:
 
-```python
-from gaussian_hair.bundle import manifest_from_bundle
-
-manifest_from_bundle("bundle", mesh="head.npz", out_dir="job",
-                     training_frames="rgb.npy", mattes="matte.npy",
-                     extra={"matte_mode": "supplied", "rods": {}})
+```sh
+gaussian-hair from-bundle bundle --mesh head.npz --out job --frames rgb.npy --mattes matte.npy --matte-mode supplied --rods
 ```
+
+If the bundle already includes saved `frames/` (or `mattes/`), omit `--frames` / `--mattes` and `from-bundle` packs them automatically. The same helper is available in Python as `gaussian_hair.bundle.manifest_from_bundle`.
 
 ## Units and axes
 

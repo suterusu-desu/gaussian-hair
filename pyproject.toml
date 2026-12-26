@@ -5,13 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gaussian-hair"
 version = "0.2.0"
-description = "Head-agnostic metric 3D strand reconstruction from calibrated views and Gaussian volumes"
+description = "Head-agnostic 3D hair strand reconstruction from calibrated views and Gaussian splats"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{name = "suterusu-desu"}]
 dependencies = ["numpy>=1.26"]
+
+[project.urls]
+Homepage = "https://github.com/suterusu-desu/gaussian-hair"
+Repository = "https://github.com/suterusu-desu/gaussian-hair"
+Issues = "https://github.com/suterusu-desu/gaussian-hair/issues"
 
 [project.optional-dependencies]
 capture = ["gaussian-capture>=0.1"]
