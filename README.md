@@ -1,7 +1,8 @@
 # Gaussian Hair
 
 
-> **Head fitting & modular DAG:** `gaussian-hair` is **head-agnostic** — it consumes any calibrated [`gaussian-capture`](../gaussian-capture) `splat-bundle` (via `gaussian_hair.bundle.manifest_from_bundle`) together with an aligned collision head mesh, and runs a pre-flight skin-vs-mesh alignment check (`gaussian-hair head`). Accurate root seating depends on having a closely fitted head mesh; our validation captures used a fitted GNM v4 head built by [`gaussian-head`](../gaussian-head).
+> **Head fitting & modular DAG:** `gaussian-hair` is **head-agnostic** — it consumes any calibrated [`gaussian-capture`](https://github.com/suterusu-desu/gaussian-capture) `splat-bundle` (via `gaussian_hair.bundle.manifest_from_bundle`) together with an aligned collision head mesh, and runs a pre-flight skin-vs-mesh alignment check (`gaussian-hair head`). Accurate root seating depends on having a closely fitted head mesh; our validation captures used a fitted GNM v4 head built by [`gaussian-head`](https://github.com/suterusu-desu/gaussian-head).
+
 Reconstruct rooted hair on a masked triangle mesh using calibrated images, a Gaussian field and optional artist traces. The result is an editable set of tapered curves with physical radii, per-fiber colors, barycentric attachments and guide associations. All fitting and rendering runs locally.
 
 ```text
