@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import importlib
 import json
+
 import numpy as np
 
-from gaussian_hair_groom.bundle import is_splat_bundle, load_splat_bundle, manifest_from_bundle
+from gaussian_hair_groom.bundle import (
+    is_splat_bundle,
+    load_splat_bundle,
+    manifest_from_bundle,
+)
 
 
 def test_curvilinear_groom_compatibility_alias():
+    import curvilinear_groom.strand_binding as cg_sb
+
     import curvilinear_groom
     import gaussian_hair_groom.strand_binding as gh_sb
-    import curvilinear_groom.strand_binding as cg_sb
 
     assert cg_sb.Surface is gh_sb.Surface
     assert cg_sb.frame is gh_sb.frame
@@ -98,8 +104,9 @@ def test_hair_field_rotated_anisotropic_covariance():
 
 
 def test_from_bundle_cli_packs_frames_and_mattes(tmp_path):
-    from PIL import Image
     from gaussian_capture import write_bundle
+    from PIL import Image
+
     from gaussian_hair_groom.__main__ import main as cli_main
     from gaussian_hair_groom.hair_volume import Capture
 

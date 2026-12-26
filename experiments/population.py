@@ -8,7 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-
 from gaussian_hair.groom_qa import usability
 from gaussian_hair.refine import load_curves
 from gaussian_hair.strand_clearance import Probe, check

@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-
 from gaussian_hair.drift_flow import fuse, spherical_medoid
 from gaussian_hair.refine import load_curves
 from gaussian_hair.strand_binding import unit

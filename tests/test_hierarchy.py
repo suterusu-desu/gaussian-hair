@@ -12,7 +12,12 @@ from gaussian_hair_groom.ridge_maps import (
     ridge_loss,
     steer,
 )
-from gaussian_hair_groom.rod_clusters import classify, nearest_phase, ribbons, sheet_graph
+from gaussian_hair_groom.rod_clusters import (
+    classify,
+    nearest_phase,
+    ribbons,
+    sheet_graph,
+)
 from gaussian_hair_groom.rod_hierarchy import (
     fit_hierarchy,
     hierarchy_motion,

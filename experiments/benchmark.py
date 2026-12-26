@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 
 import numpy as np
-
-from gaussian_hair import interior_flow
 from gaussian_hair.eval_strands import evaluate
 from gaussian_hair.groom_qa import usability
 from gaussian_hair.interior_flow import rear_grid
+
+from gaussian_hair import interior_flow
 
 from .evaluate import load, measure, verify
 from .flux import rebind

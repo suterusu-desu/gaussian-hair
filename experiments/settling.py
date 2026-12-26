@@ -1,7 +1,6 @@
 """Bounded guide and clearance trial shared by both frozen controls."""
 
 import numpy as np
-
 from gaussian_hair.finish_fields import clamp_finish
 from gaussian_hair.macro_guides import build
 from gaussian_hair.precision_refine import sheet_comb

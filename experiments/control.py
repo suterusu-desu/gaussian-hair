@@ -4,7 +4,6 @@ import tempfile
 from types import SimpleNamespace
 
 import numpy as np
-
 from gaussian_hair.eval_strands import evaluate
 from gaussian_hair.groom_qa import usability
 from gaussian_hair.path_flux import crossing

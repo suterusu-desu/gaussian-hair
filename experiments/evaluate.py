@@ -8,13 +8,12 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial import cKDTree
-
 from gaussian_hair.config import load_mesh
 from gaussian_hair.raycast import cast
 from gaussian_hair.refine import load_curves
 from gaussian_hair.strand_binding import contacts, unit
 from gaussian_hair.strand_clearance import Probe
+from scipy.spatial import cKDTree
 
 from .flux import (
     Host,
