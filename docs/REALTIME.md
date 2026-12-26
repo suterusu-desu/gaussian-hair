@@ -49,6 +49,9 @@ header. Each array starts on a multiple of 64 and is little-endian.
 right, down and back.
 
 - `strand_points` are uint16 positions. Multiply by `point_scale`, add `point_low`.
+  Stations follow the root-concentrated arc-length schedule in `info["station_fractions"]`
+  (denser near the follicle to preserve curved root arches over the part without
+  chord-cutting the scalp, uniform along the hanging shaft).
 - `strand_radius` is uint8, scaled by `radius_scale`.
 - `strand_rods` and `strand_rod_weights` name three rods per strand. Add the
   weighted rod displacement, in the moving frame, to the strand.

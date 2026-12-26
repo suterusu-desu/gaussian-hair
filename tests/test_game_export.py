@@ -220,3 +220,41 @@ def test_cards_reproduce_the_silhouette_and_stay_in_their_tiles(tmp_path):
 def test_cards_need_room_in_the_atlas():
     with pytest.raises(ValueError, match="tiles"):
         strand_cards.build(panel(80), np.zeros(3), cards=99, atlas=512, tile=(128, 64))
+
+
+def test_root_dense_respace_prevents_convex_scalp_chord_cut():
+    from gaussian_hair.rod_geometry import respace, root_dense_fractions
+
+    # A 400 mm strand rooted on an 85 mm convex skull dome, laying closely over
+    # the scalp (0.20 mm clearance) before sweeping tangentially around the dome.
+    radius = 85.0
+    s = np.linspace(0.0, 400.0, 192)
+    theta = s / radius
+    lift = 0.20 * (1.0 - np.exp(-s / 2.2)) + 2.5 * np.clip((s - 18.0) / 100.0, 0.0, 1.0)
+    r = radius + lift
+    curve = np.stack(
+        (r * np.sin(theta), -r * np.cos(theta), np.zeros_like(s)), axis=-1
+    )[None]
+
+    # High-resolution groom clears the skull everywhere (including segment midpoints).
+    mid_fine = 0.5 * (curve[:, 0] + curve[:, 1])
+    assert np.linalg.norm(mid_fine, axis=-1).min() > radius
+
+    # Uniform 40-station resampling creates an ~10 mm chord that dips inside the skull.
+    q_uni = respace(curve, 40)
+    mid_uni = 0.5 * (q_uni[:, 0] + q_uni[:, 1])
+    assert np.linalg.norm(mid_uni, axis=-1).min() < radius
+
+    # Root-dense 40-station resampling preserves the root arch and keeps zero chord-cuts.
+    frac = root_dense_fractions(40)
+    q_dense = respace(curve, 40, fractions=frac)
+    for alpha in (0.25, 0.5, 0.75):
+        pt = (1.0 - alpha) * q_dense[:, 0] + alpha * q_dense[:, 1]
+        assert np.linalg.norm(pt, axis=-1).min() > radius
+
+    # Rods on the same root-dense schedule hold equilibrium under gravity cleanly.
+    rods = rest_shape(q_dense, np.full((1, 40), 0.04), fibers=16.0)
+    sim = Simulation(rods)
+    sim.rest(0.5)
+    assert np.linalg.norm(sim.x - rods.x, axis=2).max() < 0.05
+

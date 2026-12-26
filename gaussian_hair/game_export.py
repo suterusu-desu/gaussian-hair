@@ -14,7 +14,7 @@ import numpy as np
 
 from . import alembic_curves, shadow_field, strand_cards
 from .rest_shape import Rods, rest_shape
-from .rod_geometry import distances, respace
+from .rod_geometry import distances, respace, root_dense_fractions
 from .rod_motion import Simulation, Wall, head_turn, settle_wisps
 
 MAGIC = b"CGRM"
@@ -247,10 +247,11 @@ def package(
     strand_cards.write_glb(stage / "cards.glb", strips, pigment)
 
     chosen = representatives(p, strips.owner)
-    guides = respace(p[chosen], rod_stations)
+    rod_frac = root_dense_fractions(rod_stations)
+    guides = respace(p[chosen], rod_stations, fractions=rod_frac)
     thick = np.stack(
         [
-            np.interp(np.linspace(0, 1, rod_stations), np.linspace(0, 1, r.shape[1]), a)
+            np.interp(rod_frac, np.linspace(0, 1, r.shape[1]), a)
             for a in r[chosen]
         ]
     )
@@ -291,9 +292,10 @@ def package(
     bonded = np.percentile(rods.fibers, [5, 50, 95]).tolist()
     ids, weights = bind(p, guides, strips.owner)
     k = min(curve_stations, p.shape[1])
-    fine = respace(p, k)
+    curve_frac = root_dense_fractions(k)
+    fine = respace(p, k, fractions=curve_frac)
     wide = np.stack(
-        [np.interp(np.linspace(0, 1, k), np.linspace(0, 1, r.shape[1]), a) for a in r]
+        [np.interp(curve_frac, np.linspace(0, 1, r.shape[1]), a) for a in r]
     )
     curvature = rest_curvature(fine, wide, rods.fibers[strips.owner])
 
@@ -334,15 +336,21 @@ def package(
     ]
     alembic_curves.write_archive(stage / "groom.abc", objects)
 
-    q = respace(p, strand_stations)
+    strand_frac = root_dense_fractions(strand_stations)
+    q = respace(p, strand_stations, fractions=strand_frac)
     packed, low, scale = quantize(q)
     back = packed * scale + np.asarray(low)
-    loss = np.linalg.norm(respace(back, k) - fine, axis=2)
+    loss = np.linalg.norm(respace(back, k, fractions=curve_frac) - fine, axis=2)
     width = np.stack(
         [
-            np.interp(np.linspace(0, 1, strand_stations), np.linspace(0, 1, k), a)
-            for a in wide
+            np.interp(strand_frac, np.linspace(0, 1, r.shape[1]), a)
+            for a in r
         ]
+    )
+    root_mid = 0.5 * (back[:, 0] + back[:, 1])
+    root_quarter = 0.75 * back[:, 0] + 0.25 * back[:, 1]
+    root_chord_dips = int(
+        ((wall.gap(root_mid) < 0) | (wall.gap(root_quarter) < 0)).sum()
     )
     optics = {}
     for name in ("eumelanin", "pheomelanin", "roughness"):
@@ -380,6 +388,8 @@ def package(
         "point_scale": scale,
         "radius_scale": float(r.max() / 255),
         "gravity": [0, 9810, 0],
+        "station_fractions": strand_frac.tolist(),
+        "rod_station_fractions": rod_frac.tolist(),
         "manifest": job.tag,
     }
     write_pack(stage / "groom.cgb", arrays, info)
@@ -425,6 +435,7 @@ def package(
             "p95": float(np.percentile(loss, 95)),
             "max": float(loss.max()),
             "quantization": float(abs(back - q).max()),
+            "root_chord_dips": root_chord_dips,
         },
         "volume": volume,
         "files": {},

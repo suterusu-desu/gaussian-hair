@@ -45,10 +45,37 @@ def bend_admissible(points, center, loose=None):
     return ok
 
 
-def respace(p, count):
-    """Uniform arc-length samples without cubic overshoot at short edges."""
+def root_dense_fractions(count, *, root_scale=0.22, knee=0.08):
+    """Smooth monotone arc-length fractions concentrated near the root arch.
+
+    Starts at `root_scale` times uniform spacing at the follicle and eases
+    exponentially to uniform spacing along the hanging shaft, preventing coarse
+    polylines from chord-cutting a convex scalp near the part.
+    """
+    if count < 2:
+        raise ValueError("Need at least two stations")
+    if not (0.0 < root_scale <= 1.0) or knee <= 0.0:
+        raise ValueError("Expected root_scale in (0, 1] and positive knee")
+    u = np.linspace(0.0, 1.0, count)
+    raw = u - (1.0 - root_scale) * knee * (1.0 - np.exp(-u / knee))
+    return raw / raw[-1]
+
+
+def respace(p, count, *, fractions=None):
+    """Arc-length samples without cubic overshoot at short edges.
+
+    Uniform by default; pass monotonic `fractions` in `[0, 1]` for non-uniform spacing.
+    """
     d = np.cumsum(distances(p).clip(1e-7), 1)
-    t = np.linspace(0, 1, count)[None, :] * d[:, -1:]
+    if fractions is None:
+        frac = np.linspace(0, 1, count)
+    else:
+        frac = np.asarray(fractions, dtype=float)
+        if frac.ndim != 1 or len(frac) != count or frac[0] != 0 or frac[-1] != 1:
+            raise ValueError("Expected 1-D fractions of length count spanning [0, 1]")
+        if (np.diff(frac) <= 0).any():
+            raise ValueError("Station fractions must be strictly increasing")
+    t = frac[None, :] * d[:, -1:]
     u = np.column_stack((np.zeros(len(p)), d))
     loc = np.stack(
         [np.searchsorted(row, values) for row, values in zip(u, t, strict=True)]
