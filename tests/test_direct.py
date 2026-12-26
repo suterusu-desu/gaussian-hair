@@ -7,16 +7,16 @@ t = pytest.importorskip("torch")
 pytest.importorskip("gsplat")
 pytest.importorskip("embreex")
 
-from gaussian_hair.direct_fit import (
+from gaussian_hair_groom.direct_fit import (
     direction_field,
     field_loss,
     optimize,
     project_solid,
     recover,
 )
-from gaussian_hair.gaussians import densify, effective_rank
-from gaussian_hair.hair_splat import mip_filter, rasterize
-from gaussian_hair.strand_fit import (
+from gaussian_hair_groom.gaussians import densify, effective_rank
+from gaussian_hair_groom.hair_splat import mip_filter, rasterize
+from gaussian_hair_groom.strand_fit import (
     Solid,
     Strands,
     angular_loss,
@@ -210,7 +210,7 @@ def test_connected_direct_step_and_topology(tmp_path):
     with np.load(out) as trained:
         np.testing.assert_array_equal(trained["owner"], warm["owner"])
         np.testing.assert_array_equal(trained["points"][starts], warm["points"][starts])
-    from gaussian_hair.direct_fit import fit_schedule
+    from gaussian_hair_groom.direct_fit import fit_schedule
 
     budget = {
         "device": "cpu",
@@ -232,7 +232,7 @@ def test_connected_direct_step_and_topology(tmp_path):
 def test_continuous_first_edge_contact_is_not_a_seating_exception():
     from types import SimpleNamespace
 
-    from gaussian_hair.path_flux import Host
+    from gaussian_hair_groom.path_flux import Host
 
     # The first edge never leaves the skin within the permitted distance.
     # The return test alone sees no second hit.
@@ -256,7 +256,7 @@ def test_continuous_first_edge_contact_is_not_a_seating_exception():
 def test_ribbon_edits_keep_attachment_and_rejections():
     from types import SimpleNamespace
 
-    from gaussian_hair.ribbons import separate
+    from gaussian_hair_groom.ribbons import separate
 
     host = SimpleNamespace(
         width=100.0,

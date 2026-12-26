@@ -6,8 +6,8 @@ from itertools import combinations
 import numpy as np
 import pytest
 
-from gaussian_hair import hair_lod
-from gaussian_hair.glb import _streams, read_glb
+from gaussian_hair_groom import hair_lod
+from gaussian_hair_groom.glb import _streams, read_glb
 
 
 def _sample():

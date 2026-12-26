@@ -10,14 +10,14 @@ t = pytest.importorskip("torch")
 pytest.importorskip("gsplat")
 pytest.importorskip("embreex")
 
-from gaussian_hair.hair_blender import reviewed_material
-from gaussian_hair.mcp_server import schema
-from gaussian_hair.optical_depth import optical_integrals
-from gaussian_hair.rod_fit import camera_batches, optimize_rods, rod_energy
-from gaussian_hair.rod_geometry import signed_mask, spline_basis, turns
-from gaussian_hair.rod_packing import pressure_step, settle_rods
-from gaussian_hair.rod_skin import fair, palette
-from gaussian_hair.strand_fit import Solid
+from gaussian_hair_groom.hair_blender import reviewed_material
+from gaussian_hair_groom.mcp_server import schema
+from gaussian_hair_groom.optical_depth import optical_integrals
+from gaussian_hair_groom.rod_fit import camera_batches, optimize_rods, rod_energy
+from gaussian_hair_groom.rod_geometry import signed_mask, spline_basis, turns
+from gaussian_hair_groom.rod_packing import pressure_step, settle_rods
+from gaussian_hair_groom.rod_skin import fair, palette
+from gaussian_hair_groom.strand_fit import Solid
 
 
 def test_calibrated_half_ray():
@@ -191,7 +191,7 @@ def test_stage():
 
 
 def test_rod_pipeline_has_no_free_vertex_warmup(tmp_path):
-    from gaussian_hair.pipeline import Pipeline
+    from gaussian_hair_groom.pipeline import Pipeline
 
     job = Pipeline.__new__(Pipeline)
     job.root = tmp_path
@@ -208,8 +208,8 @@ def test_rod_pipeline_has_no_free_vertex_warmup(tmp_path):
 
 
 def test_rod_failure_preserves_source_and_reuses_seed(tmp_path, monkeypatch):
-    from gaussian_hair import rods
-    from gaussian_hair.pipeline import Pipeline
+    from gaussian_hair_groom import rods
+    from gaussian_hair_groom.pipeline import Pipeline
 
     job = Pipeline.__new__(Pipeline)
     job.root = tmp_path
@@ -242,7 +242,7 @@ def test_rod_failure_preserves_source_and_reuses_seed(tmp_path, monkeypatch):
 
 
 def test_curtain_prior_uses_depth_and_respects_budget():
-    from gaussian_hair.rod_geometry import curtain_budget
+    from gaussian_hair_groom.rod_geometry import curtain_budget
 
     h = SimpleNamespace(center=np.zeros(3), width=10.0)
     p = np.array([[-2, 15, -1], [2, 15, -1], [2, 15, 3], [-2, 15, 3]] * 10, float)
@@ -255,7 +255,7 @@ def test_curtain_prior_uses_depth_and_respects_budget():
 
 
 def test_optical_correction_respects_roots_and_faint_outliers():
-    from gaussian_hair.rod_geometry import shell_deficit
+    from gaussian_hair_groom.rod_geometry import shell_deficit
 
     chart = SimpleNamespace(
         center=np.zeros(3), sample=lambda x: np.tile([9.0, 1.0, 5.0, 2.0], (len(x), 1))
@@ -273,7 +273,7 @@ def test_optical_correction_respects_roots_and_faint_outliers():
 
 
 def test_unsupported_budget_fails_before_setup():
-    from gaussian_hair.rods import reconstruct
+    from gaussian_hair_groom.rods import reconstruct
 
     job = SimpleNamespace(train=list(range(20)), device="cpu")
     for invalid in (
@@ -287,13 +287,13 @@ def test_unsupported_budget_fails_before_setup():
 
 
 def test_compact_bundle_curve_qualification():
-    from gaussian_hair.rod_skin import skin
+    from gaussian_hair_groom.rod_skin import skin
 
     rng = np.random.default_rng(52)
     n = 6
     count = 96
     tri = np.array([[-10.0, 0, -10], [0.0, 0.0, 10], [10.0, 0.0, -10]])
-    from gaussian_hair.raycast import EmbreeScene, TriangleMesh
+    from gaussian_hair_groom.raycast import EmbreeScene, TriangleMesh
 
     scene = EmbreeScene()
     mesh = TriangleMesh(scene, tri.astype("f"), np.array([[0, 1, 2]], "i"))

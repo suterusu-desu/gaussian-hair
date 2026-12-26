@@ -8,8 +8,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gaussian_hair import error_guide
-from gaussian_hair.error_guide import (
+from gaussian_hair_groom import error_guide
+from gaussian_hair_groom.error_guide import (
     Balance,
     Findings,
     Room,
@@ -20,8 +20,8 @@ from gaussian_hair.error_guide import (
     relocate_hairs,
     sculpt,
 )
-from gaussian_hair.error_volume import Ellipsoids
-from gaussian_hair.rod_geometry import distances, turns
+from gaussian_hair_groom.error_volume import Ellipsoids
+from gaussian_hair_groom.rod_geometry import distances, turns
 
 CENTER = np.zeros(3)
 

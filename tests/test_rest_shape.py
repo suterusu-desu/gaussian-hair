@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from gaussian_hair.rest_shape import (
+from gaussian_hair_groom.rest_shape import (
     YOUNG,
     conjugate,
     multiply,
@@ -11,7 +11,7 @@ from gaussian_hair.rest_shape import (
     rotate,
     unloaded,
 )
-from gaussian_hair.rod_motion import Simulation, Wall, head_turn, settle_wisps
+from gaussian_hair_groom.rod_motion import Simulation, Wall, head_turn, settle_wisps
 
 
 def curls(count=12, stations=30, seed=4):

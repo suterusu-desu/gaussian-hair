@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 import torch
 
-from gaussian_hair import body, flow, flow_guides, strand_fit, supply
-from gaussian_hair.interior_flow import interpolate
-from gaussian_hair.mcp_server import STAGES, TOOLS, schema
-from gaussian_hair.pipeline import Pipeline
+from gaussian_hair_groom import body, flow, flow_guides, strand_fit, supply
+from gaussian_hair_groom.interior_flow import interpolate
+from gaussian_hair_groom.mcp_server import STAGES, TOOLS, schema
+from gaussian_hair_groom.pipeline import Pipeline
 
 
 def box():
@@ -191,7 +191,7 @@ def test_measured_job_runs_in_dependency_order(tmp_path):
 
 
 def test_projected_bank_depth_integrates_diameter_and_protects_central_line():
-    from gaussian_hair.banks import bank_depth
+    from gaussian_hair_groom.banks import bank_depth
 
     host = SimpleNamespace(
         width=100.0,
@@ -207,7 +207,7 @@ def test_projected_bank_depth_integrates_diameter_and_protects_central_line():
 
 
 def test_body_only_seat_faces_are_never_exempt():
-    from gaussian_hair.pipeline import excluded_seats
+    from gaussian_hair_groom.pipeline import excluded_seats
 
     v = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 2]])
     tris = np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3]])
@@ -233,7 +233,7 @@ def test_body_only_seat_faces_are_never_exempt():
 
 
 def test_no_rear_field_on_missing_rays_even_in_negative_world_coordinates(monkeypatch):
-    from gaussian_hair import interior_flow
+    from gaussian_hair_groom import interior_flow
 
     host = SimpleNamespace(
         width=10.0,
@@ -268,7 +268,7 @@ def test_signless_tracing_and_insufficient_support():
 
 
 def test_interior_path_transfer_requires_measured_front_deficit():
-    from gaussian_hair.path_flux import redistribute
+    from gaussian_hair_groom.path_flux import redistribute
 
     p = np.array(
         [

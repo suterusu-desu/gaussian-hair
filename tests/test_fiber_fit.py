@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from gaussian_hair.fiber_fit import (
+from gaussian_hair_groom.fiber_fit import (
     apply_material,
     calibrate,
     concentration,
@@ -10,13 +10,13 @@ from gaussian_hair.fiber_fit import (
     sample_lattice,
     spectral_basis,
 )
-from gaussian_hair.pigment import (
+from gaussian_hair_groom.pigment import (
     ATTRIBUTES,
     absorption_basis,
     has_optics,
     station_attributes,
 )
-from gaussian_hair.refine import load_curves, save_curves
+from gaussian_hair_groom.refine import load_curves, save_curves
 
 
 def bundle(n=18):
@@ -125,7 +125,7 @@ def test_incomplete_material_is_rejected():
 def test_slope_correction_needs_consistent_backdrops(monkeypatch):
     from types import SimpleNamespace
 
-    from gaussian_hair.rod_geometry import crown_contrast
+    from gaussian_hair_groom.rod_geometry import crown_contrast
 
     p = np.zeros((2, 16, 3))
     p[:, :, 0] = np.array([[-15], [15]])
@@ -144,7 +144,7 @@ def test_slope_correction_needs_consistent_backdrops(monkeypatch):
     v = {"W": w, "K": k, "rgb": image, "depth": np.ones((100, 100)) * 200}
     dense = np.zeros((100, 100), "f")
     dense[10:, 31:69] = 10
-    monkeypatch.setattr("gaussian_hair.visibility.coverage", lambda *args: dense)
+    monkeypatch.setattr("gaussian_hair_groom.visibility.coverage", lambda *args: dense)
     np.testing.assert_array_equal(crown_contrast(p, chart, [v] * 2, copies=10), p)
     proposed = crown_contrast(p, chart, [v] * 4, copies=10)
     np.testing.assert_array_equal(proposed[:, 0], p[:, 0])
@@ -156,7 +156,7 @@ def test_slope_correction_needs_consistent_backdrops(monkeypatch):
 
 
 def test_baby_hair_keeps_its_color_in_every_level_of_detail():
-    from gaussian_hair.fiber_fit import pigment_reach
+    from gaussian_hair_groom.fiber_fit import pigment_reach
 
     rng = np.random.default_rng(6)
     n, k = 60, 12

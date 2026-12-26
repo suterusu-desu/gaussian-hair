@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from gaussian_hair.rod_tracks import edge_tracks, lift_profiles
+from gaussian_hair_groom.rod_tracks import edge_tracks, lift_profiles
 
 
 def curl_view():
@@ -61,7 +61,7 @@ def test_projected_launch_matches_site_and_terminal_ray():
 
 
 def test_line_follows_visible_turn_after_furthest_point_and_stops_at_gap():
-    from gaussian_hair.rod_tracks import bend_track
+    from gaussian_hair_groom.rod_tracks import bend_track
 
     y, x = np.mgrid[:96, :96]
     d = np.maximum(0, x - 30.0).astype("f")
@@ -79,7 +79,7 @@ def test_line_follows_visible_turn_after_furthest_point_and_stops_at_gap():
 
 
 def test_multiview_proposals_survive_only_if_better_than_existing_continuations():
-    from gaussian_hair.rod_halo import match_profiles
+    from gaussian_hair_groom.rod_halo import match_profiles
 
     v = curl_view()
     t = np.linspace(0.0, 1.0, 72)
@@ -100,7 +100,7 @@ def test_multiview_proposals_survive_only_if_better_than_existing_continuations(
 
 
 def test_one_visible_curl_does_not_use_up_another_disjoint_contour():
-    from gaussian_hair.rod_support import Contours
+    from gaussian_hair_groom.rod_support import Contours
 
     v = curl_view()
     arc = np.linspace(-np.pi / 2, np.pi / 2, 24)

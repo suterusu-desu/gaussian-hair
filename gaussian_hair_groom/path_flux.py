@@ -7,9 +7,9 @@ from scipy.optimize import linprog
 from scipy.sparse import coo_matrix, eye, hstack
 from scipy.spatial import cKDTree
 
-from gaussian_hair.hair_groom import strand_shape
-from gaussian_hair.raycast import EmbreeScene, TriangleMesh, cast
-from gaussian_hair.strand_binding import unit
+from gaussian_hair_groom.hair_groom import strand_shape
+from gaussian_hair_groom.raycast import EmbreeScene, TriangleMesh, cast
+from gaussian_hair_groom.strand_binding import unit
 
 
 def quota(weights, total):

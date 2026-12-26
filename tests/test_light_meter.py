@@ -3,8 +3,8 @@
 import numpy as np
 import torch
 
-from gaussian_hair.fiber_light import light_basis
-from gaussian_hair.light_meter import SKIN, backdrop, exposure, meter, sphere
+from gaussian_hair_groom.fiber_light import light_basis
+from gaussian_hair_groom.light_meter import SKIN, backdrop, exposure, meter, sphere
 
 
 def shaded_ball(sh, drift, size=120):

@@ -3,8 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gaussian-hair"
-version = "0.2.0"
+name = "gaussian-hair-groom"
+version = "0.2.1"
 description = "Head-agnostic 3D hair strand reconstruction from calibrated views and Gaussian splats"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,9 +14,9 @@ authors = [{name = "suterusu-desu"}]
 dependencies = ["numpy>=1.26"]
 
 [project.urls]
-Homepage = "https://github.com/suterusu-desu/gaussian-hair"
-Repository = "https://github.com/suterusu-desu/gaussian-hair"
-Issues = "https://github.com/suterusu-desu/gaussian-hair/issues"
+Homepage = "https://github.com/suterusu-desu/gaussian-hair-groom"
+Repository = "https://github.com/suterusu-desu/gaussian-hair-groom"
+Issues = "https://github.com/suterusu-desu/gaussian-hair-groom/issues"
 
 [project.optional-dependencies]
 capture = ["gaussian-capture>=0.1"]
@@ -26,15 +26,17 @@ test = ["pytest>=8", "Pillow>=11"]
 mcp = ["mcp>=1.12,<2"]
 
 [project.scripts]
-gaussian-hair = "gaussian_hair.__main__:main"
-gaussian-hair-mcp = "gaussian_hair.mcp_server:main"
-curvilinear-groom = "gaussian_hair.__main__:main"
+gaussian-hair-groom = "gaussian_hair_groom.__main__:main"
+gaussian-hair-groom-mcp = "gaussian_hair_groom.mcp_server:main"
+gaussian-hair = "gaussian_hair_groom.__main__:main"
+gaussian-hair-mcp = "gaussian_hair_groom.mcp_server:main"
+curvilinear-groom = "gaussian_hair_groom.__main__:main"
 
 [tool.setuptools]
-packages = ["gaussian_hair", "curvilinear_groom"]
+packages = ["gaussian_hair_groom", "gaussian_hair", "curvilinear_groom"]
 
 [tool.setuptools.package-data]
-gaussian_hair = ["strand_clearance.cpp", "tile.cu"]
+gaussian_hair_groom = ["strand_clearance.cpp", "tile.cu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

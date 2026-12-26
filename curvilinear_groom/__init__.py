@@ -1,10 +1,11 @@
-"""Compatibility shim aliasing legacy `curvilinear_groom` imports to `gaussian_hair`."""
+"""Compatibility shim aliasing legacy `curvilinear_groom` imports to `gaussian_hair_groom`."""
 
 from __future__ import annotations
 
 import importlib
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import sys
 import types
 
@@ -31,8 +32,17 @@ class _AliasModule(types.ModuleType):
         else:
             setattr(object.__getattribute__(self, "_alias_target"), name, value)
 
+    def __delattr__(self, name: str):
+        if name.startswith("__") and name.endswith("__"):
+            super().__delattr__(name)
+        else:
+            delattr(object.__getattribute__(self, "_alias_target"), name)
+
     def __dir__(self):
-        return sorted(set(super().__dir__()) | set(dir(object.__getattribute__(self, "_alias_target"))))
+        return sorted(
+            set(super().__dir__())
+            | set(dir(object.__getattribute__(self, "_alias_target")))
+        )
 
 
 class _AliasFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -41,7 +51,7 @@ class _AliasFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, fullname, path, target=None):
         if not fullname.startswith(self.PREFIX):
             return None
-        target_name = "gaussian_hair." + fullname[len(self.PREFIX) :]
+        target_name = "gaussian_hair_groom." + fullname[len(self.PREFIX) :]
         spec = importlib.util.find_spec(target_name)
         if spec is None:
             return None
@@ -52,7 +62,7 @@ class _AliasFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         )
 
     def create_module(self, spec):
-        target_name = "gaussian_hair." + spec.name[len(self.PREFIX) :]
+        target_name = "gaussian_hair_groom." + spec.name[len(self.PREFIX) :]
         target_mod = importlib.import_module(target_name)
         return _AliasModule(spec.name, target_mod)
 
@@ -63,15 +73,15 @@ class _AliasFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 if not any(isinstance(f, _AliasFinder) for f in sys.meta_path):
     sys.meta_path.insert(0, _AliasFinder())
 
-import gaussian_hair as _target
+import gaussian_hair_groom as _target
 
-__all__ = getattr(_target, "__all__", [])
+__all__: list[str] = list(getattr(_target, "__all__", ()))
 
 
 def __getattr__(name: str):
     if hasattr(_target, name):
         return getattr(_target, name)
-    target_mod = importlib.import_module(f"gaussian_hair.{name}")
+    target_mod = importlib.import_module(f"gaussian_hair_groom.{name}")
     alias = _AliasModule(f"curvilinear_groom.{name}", target_mod)
     sys.modules[f"curvilinear_groom.{name}"] = alias
     return alias

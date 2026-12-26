@@ -6,21 +6,21 @@ import importlib
 import json
 import numpy as np
 
-from gaussian_hair.bundle import is_splat_bundle, load_splat_bundle, manifest_from_bundle
+from gaussian_hair_groom.bundle import is_splat_bundle, load_splat_bundle, manifest_from_bundle
 
 
 def test_curvilinear_groom_compatibility_alias():
     import curvilinear_groom
-    import gaussian_hair.strand_binding as gh_sb
+    import gaussian_hair_groom.strand_binding as gh_sb
     import curvilinear_groom.strand_binding as cg_sb
 
     assert cg_sb.Surface is gh_sb.Surface
     assert cg_sb.frame is gh_sb.frame
-    assert gh_sb.__spec__.parent == "gaussian_hair"
+    assert gh_sb.__spec__.parent == "gaussian_hair_groom"
     cg_hg = importlib.import_module("curvilinear_groom.hair_groom")
-    gh_hg = importlib.import_module("gaussian_hair.hair_groom")
+    gh_hg = importlib.import_module("gaussian_hair_groom.hair_groom")
     assert cg_hg.bundles is gh_hg.bundles
-    assert gh_hg.__spec__.parent == "gaussian_hair"
+    assert gh_hg.__spec__.parent == "gaussian_hair_groom"
     assert hasattr(curvilinear_groom, "__getattr__")
 
 
@@ -75,7 +75,7 @@ def test_splat_bundle_adapter(tmp_path):
 
 
 def test_hair_field_rotated_anisotropic_covariance():
-    from gaussian_hair.bundle import hair_field
+    from gaussian_hair_groom.bundle import hair_field
 
     # 90 deg rotation around Z swaps X and Y principal axes.
     angle = np.pi / 2
@@ -100,8 +100,8 @@ def test_hair_field_rotated_anisotropic_covariance():
 def test_from_bundle_cli_packs_frames_and_mattes(tmp_path):
     from PIL import Image
     from gaussian_capture import write_bundle
-    from gaussian_hair.__main__ import main as cli_main
-    from gaussian_hair.hair_volume import Capture
+    from gaussian_hair_groom.__main__ import main as cli_main
+    from gaussian_hair_groom.hair_volume import Capture
 
     n_views, size = 4, 24
     frame_dir = tmp_path / "src_frames"

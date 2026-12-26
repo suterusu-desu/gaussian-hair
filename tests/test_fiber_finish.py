@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from gaussian_hair.fiber_finish import (
+from gaussian_hair_groom.fiber_finish import (
     HIGH,
     LOW,
     PATTERNS,
@@ -30,7 +30,7 @@ from gaussian_hair.fiber_finish import (
     relax_bends,
     wavelength,
 )
-from gaussian_hair.rod_geometry import turns
+from gaussian_hair_groom.rod_geometry import turns
 
 CENTER = np.zeros(3)
 
@@ -190,8 +190,8 @@ def cameras(groom, count=8, size=72, focal=130.0):
 
 def photographs(groom, P, optics, wanted):
     """Pictures of the same hair, finished with known gains."""
-    from gaussian_hair.fiber_finish import camera, prepare, render
-    from gaussian_hair.fiber_fit import display
+    from gaussian_hair_groom.fiber_finish import camera, prepare, render
+    from gaussian_hair_groom.fiber_fit import display
 
     def send(x):
         return torch.as_tensor(np.asarray(x), dtype=torch.float32)
@@ -226,7 +226,7 @@ def test_fit_recovers_a_known_finish_from_pictures():
     # filters that read strand directions expect hairs thinner than a pixel.
     P.lift[:] = 0
     weights = (1.0, 3.2, 2.6, 7.0, 0.0, 0.8, 0.0)
-    from gaussian_hair.pigment import EU, PHEO
+    from gaussian_hair_groom.pigment import EU, PHEO
 
     optics = {"sh": np.zeros((9, 3), "f4"), "basis": np.float32([EU, PHEO])}
     wanted = REST.copy()
@@ -417,7 +417,7 @@ def test_comparison_prefers_matching_texture():
     picture = np.repeat(
         (0.2 + 0.5 * (noise - noise.min()) / np.ptp(noise))[..., None], 3, 2
     )
-    from gaussian_hair.fiber_finish import camera, decode
+    from gaussian_hair_groom.fiber_finish import camera, decode
 
     view = {
         "W": np.eye(4),
@@ -445,7 +445,7 @@ def test_comparison_prefers_matching_texture():
 
 
 def test_solid_hair_may_not_grow_beyond_the_outline():
-    from gaussian_hair.fiber_finish import camera, widening
+    from gaussian_hair_groom.fiber_finish import camera, widening
 
     size = 96
     matte = np.zeros((size, size), "f4")

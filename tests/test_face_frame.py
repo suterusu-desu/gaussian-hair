@@ -4,13 +4,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from gaussian_hair.face_frame import (
+from gaussian_hair_groom.face_frame import (
     SideRelief,
     gather_strays,
     hug_ears,
     match_outline,
 )
-from gaussian_hair.rod_geometry import turns
+from gaussian_hair_groom.rod_geometry import turns
 
 
 def sphere(center, size, n=40):
@@ -27,7 +27,7 @@ def sphere(center, size, n=40):
 
 def head(ears=True):
     """A round head with an ear on each side at height 20, 14 mm wide."""
-    from gaussian_hair.raycast import EmbreeScene, TriangleMesh
+    from gaussian_hair_groom.raycast import EmbreeScene, TriangleMesh
 
     parts = [sphere([0, 0, 0], [72, 95, 90])]
     if ears:

@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("embreex")
 pytest.importorskip("numba")
 
-from gaussian_hair.fiber_families import (
+from gaussian_hair_groom.fiber_families import (
     drape_family,
     families,
     family_index,
@@ -16,10 +16,10 @@ from gaussian_hair.fiber_families import (
     subset,
     transport_offset,
 )
-from gaussian_hair.photo_polish import polish, tangent_planes
-from gaussian_hair.raycast import EmbreeScene, TriangleMesh
-from gaussian_hair.ribbons import choose_banks, launch, seam_support
-from gaussian_hair.strand_binding import unit
+from gaussian_hair_groom.photo_polish import polish, tangent_planes
+from gaussian_hair_groom.raycast import EmbreeScene, TriangleMesh
+from gaussian_hair_groom.ribbons import choose_banks, launch, seam_support
+from gaussian_hair_groom.strand_binding import unit
 
 
 def fixture():
@@ -146,7 +146,7 @@ def test_perspective_normals_and_occluded_polish():
 
 
 def test_lining_moves_whole_families_or_rejects_every_member():
-    from gaussian_hair.ribbons import lining
+    from gaussian_hair_groom.ribbons import lining
 
     h, s, g = fixture()
     # Place the follicles inside the 6.5 mm reference-scale inner bank.

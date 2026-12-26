@@ -1,16 +1,16 @@
-# gaussian-hair
+# gaussian-hair-groom
 
 Reconstructs rooted 3D hair strands from calibrated multi-view pictures and a 3D Gaussian field on any aligned collision head mesh — zero pretrained hair prior and zero hairstyle library. Outputs editable Blender curves, Alembic, glTF, and a compact real-time engine package (quantized strands, Cosserat simulation rods, progressive LODs, hair cards, and a 64³ self-shadow volume).
 
-`gaussian-hair` is **head-agnostic**: it consumes calibrated `splat-bundle` outputs from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture) alongside any registered head mesh (such as a fitted GNM v4 head from [gaussian-head](https://github.com/suterusu-desu/gaussian-head), FLAME, MetaHuman, or a scan).
+`gaussian-hair-groom` is **head-agnostic**: it consumes calibrated `splat-bundle` outputs from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture) alongside any registered head mesh (such as a fitted GNM v4 head from [gaussian-gnm-fit](https://github.com/suterusu-desu/gaussian-gnm-fit), FLAME, MetaHuman, or a scan).
 
 ## Install
 
 Requires Git and Python 3.11 or newer. Blender is needed for Cycles rendering and `.blend`/Alembic verification. Having `g++` or `clang++` on `PATH` compiles the fast swept-radius clearance probe.
 
 ```sh
-git clone https://github.com/suterusu-desu/gaussian-hair
-cd gaussian-hair
+git clone https://github.com/suterusu-desu/gaussian-hair-groom
+cd gaussian-hair-groom
 python -m venv .venv
 ```
 
@@ -26,21 +26,21 @@ python -m pip install -e ".[fit]"
 
 - Calibrated multi-view images covering the full head (`training_frames`, `scene_npz`).
 - Hair coverage mattes (supplied alpha masks work best, or built-in `chroma`/`dark` modes).
-- A registered collision head mesh (`.npz`, `.glb`, or `.obj`) in the same millimeter frame and neutral pose. Because a 3 mm head offset visibly shifts the hairline, run `gaussian-hair head capture.json` before solving to check bare-skin alignment ([head mesh contract](docs/CAPTURE.md#the-head-mesh)).
-- Optional upstream Gaussian splats (`splats.npz` or a `gaussian-capture` bundle via `gaussian-hair from-bundle`). If omitted, the first stage fits a coarser field automatically.
+- A registered collision head mesh (`.npz`, `.glb`, or `.obj`) in the same millimeter frame and neutral pose. Because a 3 mm head offset visibly shifts the hairline, run `gaussian-hair-groom head capture.json` before solving to check bare-skin alignment ([head mesh contract](docs/CAPTURE.md#the-head-mesh)).
+- Optional upstream Gaussian splats (`splats.npz` or a `gaussian-capture` bundle via `gaussian-hair-groom from-bundle`). If omitted, the first stage fits a coarser field automatically.
 
 **How we validated it:** our own builds generated turnaround views of an invented character with an image model, turned them into 720 × 720 multi-view turntable clips with a video model, fitted the splats and neutral head mesh, and solved 94k-strand grooms with 0 skin contacts (for example, 271 calibrated frames and 335k hair splats). Real filmed footage has not yet been tested end-to-end.
 
 ## Run
 
-Describe the job in `capture.json` (see [Prepare a capture](docs/CAPTURE.md)), or generate it directly from a `gaussian-capture` / `gaussian-head` `splat-bundle`, then run:
+Describe the job in `capture.json` (see [Prepare a capture](docs/CAPTURE.md)), or generate it directly from a `gaussian-capture` / `gaussian-head-actor` `splat-bundle`, then run:
 
 ```sh
-gaussian-hair from-bundle path/to/bundle --mesh head.npz --out job --rods
-gaussian-hair head job/capture.json
-gaussian-hair run job/capture.json --device cuda
-gaussian-hair export job/capture.json --blender blender
-gaussian-hair package job/capture.json
+gaussian-hair-groom from-bundle path/to/bundle --mesh head.npz --out job --rods
+gaussian-hair-groom head job/capture.json
+gaussian-hair-groom run job/capture.json --device cuda
+gaussian-hair-groom export job/capture.json --blender blender
+gaussian-hair-groom package job/capture.json
 ```
 
 `run` writes the checked strand archive (`groom.npz`); `export` writes editable `.blend`, `.abc`, `.glb`, and LSS line buffers ([output files](docs/OUTPUT.md)); `package` builds the compact real-time asset (`groom.cgb`, 960 pre-solved Cosserat simulation rods, hair cards, and 64³ shadow volume — see [docs/REALTIME.md](docs/REALTIME.md)).
@@ -51,12 +51,12 @@ Hanging, layered, and wavy styles with visible strand flow work best. Tight brai
 
 ## How It Works
 
-1. **Hair field & alignment:** loads a calibrated 3DGS hair cloud (or fits one in [`gaussians.py`](gaussian_hair/gaussians.py)) and audits skin-to-mesh registration.
-2. **3D strand orientation:** fuses multi-view 2D Gabor filter directions into a 3D tangent field ([`flow.py`](gaussian_hair/flow.py)).
-3. **Guide streamlines:** traces parting-aware guide curves through the 3D field and seats roots on the scalp ([`flow_guides.py`](gaussian_hair/flow_guides.py)).
-4. **Differentiable optical-rod fit:** bends elastic guides against multi-view mattes, luminance, signed multiscale relief, and an online 3D error volume while inverting cuticle pigment and studio lighting ([`strand_fit.py`](gaussian_hair/strand_fit.py), [`rod_fit.py`](gaussian_hair/rod_fit.py), [`fiber_fit.py`](gaussian_hair/fiber_fit.py)).
-5. **Strand growth & progressive LODs:** expands guides into physical tapered strands, wisps, and deterministic lower-count LODs (`94k / 25k / 5k`) with inverse-gravity rest curvature ([`hair_groom.py`](gaussian_hair/hair_groom.py), [`rod_skin.py`](gaussian_hair/rod_skin.py)).
-6. **Swept-radius clearance & packaging:** verifies zero head/body penetrations across every fiber segment ([`strand_clearance.py`](gaussian_hair/strand_clearance.py)) and packages engine assets ([`game_export.py`](gaussian_hair/game_export.py)).
+1. **Hair field & alignment:** loads a calibrated 3DGS hair cloud (or fits one in [`gaussians.py`](gaussian_hair_groom/gaussians.py)) and audits skin-to-mesh registration.
+2. **3D strand orientation:** fuses multi-view 2D Gabor filter directions into a 3D tangent field ([`flow.py`](gaussian_hair_groom/flow.py)).
+3. **Guide streamlines:** traces parting-aware guide curves through the 3D field and seats roots on the scalp ([`flow_guides.py`](gaussian_hair_groom/flow_guides.py)).
+4. **Differentiable optical-rod fit:** bends elastic guides against multi-view mattes, luminance, signed multiscale relief, and an online 3D error volume while inverting cuticle pigment and studio lighting ([`strand_fit.py`](gaussian_hair_groom/strand_fit.py), [`rod_fit.py`](gaussian_hair_groom/rod_fit.py), [`fiber_fit.py`](gaussian_hair_groom/fiber_fit.py)).
+5. **Strand growth & progressive LODs:** expands guides into physical tapered strands, wisps, and deterministic lower-count LODs (`94k / 25k / 5k`) with inverse-gravity rest curvature ([`hair_groom.py`](gaussian_hair_groom/hair_groom.py), [`rod_skin.py`](gaussian_hair_groom/rod_skin.py)).
+6. **Swept-radius clearance & packaging:** verifies zero head/body penetrations across every fiber segment ([`strand_clearance.py`](gaussian_hair_groom/strand_clearance.py)) and packages engine assets ([`game_export.py`](gaussian_hair_groom/game_export.py)).
 
 See [How a groom is built](docs/PIPELINE.md) for the full stage breakdown.
 
@@ -74,7 +74,7 @@ python -m pip install -e ../gaussian-capture -e ".[fit,test]"
 python -m pytest -q
 ```
 
-The legacy module name `curvilinear_groom` remains importable as a compatibility alias. Keep captures, head meshes, and finished grooms outside Git.
+Legacy module names (`gaussian_hair`, `curvilinear_groom`) remain importable as zero-warning compatibility aliases. Keep captures, head meshes, and finished grooms outside Git.
 
 ## Credits
 

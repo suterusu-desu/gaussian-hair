@@ -11,10 +11,10 @@ jobs:
     env:
       CUDA_VISIBLE_DEVICES: "-1"
     steps:
-      - name: Checkout gaussian-hair
+      - name: Checkout gaussian-hair-groom
         uses: actions/checkout@v4
         with:
-          path: gaussian-hair
+          path: gaussian-hair-groom
 
       - name: Checkout gaussian-capture
         uses: actions/checkout@v4
@@ -31,16 +31,16 @@ jobs:
         run: |
           uv venv --python 3.12 .venv
           uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
-          uv pip install --python .venv/bin/python -e ./gaussian-capture -e "./gaussian-hair[rods,test]"
+          uv pip install --python .venv/bin/python -e ./gaussian-capture -e "./gaussian-hair-groom[rods,test]"
 
       - name: Lint
-        working-directory: gaussian-hair
-        run: uvx ruff check --select F821,F401 gaussian_hair tests
+        working-directory: gaussian-hair-groom
+        run: uvx ruff check --select F821,F401 gaussian_hair_groom gaussian_hair curvilinear_groom tests
 
       - name: Test
-        working-directory: gaussian-hair
+        working-directory: gaussian-hair-groom
         run: ../.venv/bin/python -m pytest -q
 
       - name: Build package
-        working-directory: gaussian-hair
+        working-directory: gaussian-hair-groom
         run: uv build --out-dir dist-ci

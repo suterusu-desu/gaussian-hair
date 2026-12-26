@@ -6,11 +6,11 @@ import numpy as np
 import torch
 from test_fiber_finish import cameras, small
 
-from gaussian_hair import render_residual as R
-from gaussian_hair.eye_scores import BANDS
-from gaussian_hair.fiber_finish import prepare, render
-from gaussian_hair.fiber_fit import display
-from gaussian_hair.pigment import EU, PHEO
+from gaussian_hair_groom import render_residual as R
+from gaussian_hair_groom.eye_scores import BANDS
+from gaussian_hair_groom.fiber_finish import prepare, render
+from gaussian_hair_groom.fiber_fit import display
+from gaussian_hair_groom.pigment import EU, PHEO
 
 
 def test_sky_keeps_level_and_direction_of_the_fitted_light():

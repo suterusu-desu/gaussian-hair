@@ -1,6 +1,6 @@
 # Files you get
 
-`gaussian-hair export capture.json --blender blender` writes an `export` folder. Leave out `--blender` if you only need the plain files.
+`gaussian-hair-groom export capture.json --blender blender` writes an `export` folder. Leave out `--blender` if you only need the plain files.
 
 | File | Use it for |
 | --- | --- |
@@ -10,7 +10,7 @@
 | `groom.npz`, `guides.npz` | NumPy arrays for your own code |
 | `lines.json` and the `.bin` files | Raw line buffers for a ray tracer that supports line-swept spheres |
 
-For a game engine use `gaussian-hair package`, which adds hair cards, simulation rods and shadows. The [real-time package](REALTIME.md) describes it.
+For a game engine use `gaussian-hair-groom package`, which adds hair cards, simulation rods and shadows. The [real-time package](REALTIME.md) describes it.
 
 ## Line buffers
 

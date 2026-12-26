@@ -1,14 +1,14 @@
 import numpy as np
 import torch
 
-from gaussian_hair.loose_locks import (
+from gaussian_hair_groom.loose_locks import (
     displacements,
     grow,
     hook,
     propose,
     pursue,
 )
-from gaussian_hair.rod_geometry import distances
+from gaussian_hair_groom.rod_geometry import distances
 
 CENTER = np.zeros(3)
 

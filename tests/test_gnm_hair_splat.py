@@ -6,7 +6,7 @@ import pytest
 @pytest.fixture
 def splats():
     torch = pytest.importorskip("torch")
-    from gaussian_hair import hair_splat
+    from gaussian_hair_groom import hair_splat
 
     return torch, hair_splat
 

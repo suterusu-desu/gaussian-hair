@@ -3,7 +3,7 @@ import pytest
 import torch
 from torch.autograd import gradcheck
 
-from gaussian_hair.fiber_light import (
+from gaussian_hair_groom.fiber_light import (
     FiberLight,
     absorption,
     light_basis,
@@ -11,8 +11,8 @@ from gaussian_hair.fiber_light import (
     path_amplitudes,
     radiance,
 )
-from gaussian_hair.hair_splat import rasterize
-from gaussian_hair.pigment import EU, PHEO
+from gaussian_hair_groom.hair_splat import rasterize
+from gaussian_hair_groom.pigment import EU, PHEO
 
 
 def inputs():

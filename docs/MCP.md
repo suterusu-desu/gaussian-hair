@@ -4,7 +4,7 @@ The package includes a local server for the [Model Context Protocol](https://mod
 
 ```sh
 python -m pip install -e ".[fit,mcp]"
-gaussian-hair-mcp --root ./jobs
+gaussian-hair-groom-mcp --root ./jobs
 ```
 
 In your assistant's settings, add a stdio server with that executable and the full path of the jobs folder. Add `--device cuda` to let it use the graphics card.

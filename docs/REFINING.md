@@ -36,10 +36,10 @@ None of these add collision. The finished hair is still checked against the full
 Write a recipe as a separate JSON file and apply it after the groom is finished. The default stays in place and the edited version goes to `refined/`.
 
 ```sh
-gaussian-hair refine capture.json --recipe locks.json
-gaussian-hair check capture.json --refined
-gaussian-hair export capture.json --refined --blender blender
-gaussian-hair motion capture.json --refined
+gaussian-hair-groom refine capture.json --recipe locks.json
+gaussian-hair-groom check capture.json --refined
+gaussian-hair-groom export capture.json --refined --blender blender
+gaussian-hair-groom motion capture.json --refined
 ```
 
 You can also put the same settings in a `refine` object in `capture.json`, which applies them during `finish`.

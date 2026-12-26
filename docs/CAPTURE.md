@@ -30,10 +30,10 @@ This is a complete example.
 | `splats` | Optional. An existing Gaussian field of the hair. See [splats](#splats). Without it the first stage fits one. |
 | `rods` | Optional. `{}` turns on [optical rods](RODS.md), our best final fit. It needs an NVIDIA graphics card. |
 
-Already have a bundle from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture) (or `gaussian-head export-bundle`)? Generate a ready-to-run job directory from the CLI:
+Already have a bundle from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture) (or `gaussian-head-actor export-bundle`)? Generate a ready-to-run job directory from the CLI:
 
 ```sh
-gaussian-hair from-bundle bundle --mesh head.npz --out job --frames rgb.npy --mattes matte.npy --matte-mode supplied --rods
+gaussian-hair-groom from-bundle bundle --mesh head.npz --out job --frames rgb.npy --mattes matte.npy --matte-mode supplied --rods
 ```
 
 If the bundle already includes saved `frames/` (or `mattes/`), omit `--frames` / `--mattes` and `from-bundle` packs them automatically. The same helper is available in Python as `gaussian_hair.bundle.manifest_from_bundle`.
@@ -58,7 +58,7 @@ The mesh must
 If you have splats of the whole head, name them as `splats` and run
 
 ```sh
-gaussian-hair head capture.json
+gaussian-hair-groom head capture.json
 ```
 
 This compares the mesh with bare skin in the splats, around the face and ears. It warns when they are typically more than 2 mm apart and suggests the shift that would help most. Results go to `head-check.json`. The same check runs at the start of every job.

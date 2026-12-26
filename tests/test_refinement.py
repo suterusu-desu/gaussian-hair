@@ -3,18 +3,18 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from gaussian_hair.config import GroomConfig, hairline
-from gaussian_hair.hair_blender import configure_cycles, scalp_mask
-from gaussian_hair.hair_groom import follow_flow
-from gaussian_hair.hair_sculpt import (
+from gaussian_hair_groom.config import GroomConfig, hairline
+from gaussian_hair_groom.hair_blender import configure_cycles, scalp_mask
+from gaussian_hair_groom.hair_groom import follow_flow
+from gaussian_hair_groom.hair_sculpt import (
     bridge,
     extend_underlayer,
     part_pairs,
     sculpt_arc,
 )
-from gaussian_hair.hair_volume import Volume, observable
-from gaussian_hair.hair_wisps import split_ends, stereo_pairs
-from gaussian_hair.visibility import coverage, screen
+from gaussian_hair_groom.hair_volume import Volume, observable
+from gaussian_hair_groom.hair_wisps import split_ends, stereo_pairs
+from gaussian_hair_groom.visibility import coverage, screen
 
 
 def config(**overrides):

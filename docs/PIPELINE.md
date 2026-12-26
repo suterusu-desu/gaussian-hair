@@ -1,6 +1,6 @@
 # How a groom is built
 
-`gaussian-hair run` takes a capture through every stage below and leaves the finished hair in `groom.npz`. You can also call each stage by name, which helps when you want to inspect or change one. Each stage reads the files of the one before it. Start a fresh job folder when the inputs change.
+`gaussian-hair-groom run` takes a capture through every stage below and leaves the finished hair in `groom.npz`. You can also call each stage by name, which helps when you want to inspect or change one. Each stage reads the files of the one before it. Start a fresh job folder when the inputs change.
 
 ```text
 gaussians → flow → volume → fit → optimize → groom → finish → check → export

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from gaussian_hair.known_hair import curl, recovery, segments, wavy_sphere
+from gaussian_hair_groom.known_hair import curl, recovery, segments, wavy_sphere
 
 
 def test_identical_grooms_score_one_and_format_does_not_matter():

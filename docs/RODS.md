@@ -17,7 +17,7 @@ python -m pip install -e ".[fit,rods]"
 Add `"rods": {}` to `capture.json` and run as usual.
 
 ```sh
-gaussian-hair run capture.json --device cuda
+gaussian-hair-groom run capture.json --device cuda
 ```
 
 [Prepare a capture](CAPTURE.md) covers the rest of the file. From Python use `Pipeline("capture.json", device="cuda").run()`, and from an [AI assistant](MCP.md) run stage `run`.
@@ -517,7 +517,7 @@ radii stay physical at every budget.
   measured flow and volume. No previously drawn groom is needed.
 - A 94,000-fiber run also checks and writes `lods/5000/groom.npz` and
   `lods/25000/groom.npz`, each with a check and a report. For a different
-  budget run `gaussian-hair lod capture.json --budgets 7500 24000`,
+  budget run `gaussian-hair-groom lod capture.json --budgets 7500 24000`,
   call `Pipeline("capture.json").lod([7500, 24000])` or send
   `{"job":"demo","stage":"lod","budgets":[7500,24000]}` to `run_stage`.
   Use at most 16 distinct positive counts up to the stored capacity. The
@@ -602,9 +602,9 @@ directions, `halo` is the soft area 2–22 mm outside the opaque shape and
 distance is the mean log ratio to the photograph, zero being identical.
 
 ```sh
-gaussian-hair plates capture.json --blender blender
-gaussian-hair score capture.json
-gaussian-hair benchmark capture.json --truth known.npz --output ../known --blender blender --device cuda
+gaussian-hair-groom plates capture.json --blender blender
+gaussian-hair-groom score capture.json
+gaussian-hair-groom benchmark capture.json --truth known.npz --output ../known --blender blender --device cuda
 ```
 
 `score` compares plates named by camera with the held-out photographs. Light

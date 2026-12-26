@@ -2,8 +2,8 @@
 
 import torch as t
 
-from gaussian_hair import error_volume as ev
-from gaussian_hair.hair_splat import Probe, rasterize
+from gaussian_hair_groom import error_volume as ev
+from gaussian_hair_groom.hair_splat import Probe, rasterize
 
 
 def verify_tiles():

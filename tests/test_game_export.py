@@ -5,9 +5,9 @@ import struct
 import numpy as np
 import pytest
 
-from gaussian_hair import alembic_curves as abc
-from gaussian_hair import strand_cards
-from gaussian_hair.game_export import (
+from gaussian_hair_groom import alembic_curves as abc
+from gaussian_hair_groom import strand_cards
+from gaussian_hair_groom.game_export import (
     bind,
     packed_rods,
     quantize,
@@ -16,9 +16,9 @@ from gaussian_hair.game_export import (
     rest_curvature,
     write_pack,
 )
-from gaussian_hair.rest_shape import rest_shape
-from gaussian_hair.rod_motion import Simulation
-from gaussian_hair.shadow_field import (
+from gaussian_hair_groom.rest_shape import rest_shape
+from gaussian_hair_groom.rod_motion import Simulation
+from gaussian_hair_groom.shadow_field import (
     bake,
     forward_attenuation,
     read_dds,
@@ -125,7 +125,7 @@ def test_binary_package_holds_the_groom_under_gravity(tmp_path):
 def test_rest_curvature_matches_a_circle_without_weight():
     angle = np.linspace(0, 2, 60)
     p = np.stack((20 * np.sin(angle), 0 * angle, 20 - 20 * np.cos(angle)), -1)[None]
-    from gaussian_hair.rest_shape import rest_shape as solve
+    from gaussian_hair_groom.rest_shape import rest_shape as solve
 
     rods = solve(p, np.full((1, 60), 0.04), gravity=(0, 0, 0))
     bend = rods.darboux()[0]
@@ -194,7 +194,7 @@ def test_cards_reproduce_the_silhouette_and_stay_in_their_tiles(tmp_path):
     # Physical coverage of the strands themselves, from their projected area.
     import cv2
 
-    from gaussian_hair.rod_geometry import respace
+    from gaussian_hair_groom.rod_geometry import respace
 
     q = respace(g["points"], 400).reshape(-1, 3) + [0, 0, 700]
     uv = q[:, :2] / q[:, 2:] * 500 + 128
@@ -223,7 +223,7 @@ def test_cards_need_room_in_the_atlas():
 
 
 def test_root_dense_respace_prevents_convex_scalp_chord_cut():
-    from gaussian_hair.rod_geometry import respace, root_dense_fractions
+    from gaussian_hair_groom.rod_geometry import respace, root_dense_fractions
 
     # A 400 mm strand rooted on an 85 mm convex skull dome, laying closely over
     # the scalp (0.20 mm clearance) before sweeping tangentially around the dome.

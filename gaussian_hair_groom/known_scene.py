@@ -10,7 +10,7 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gaussian_hair.hair_blender import (
+from gaussian_hair_groom.hair_blender import (
     add_curves,
     archive_material,
     configure_cycles,
