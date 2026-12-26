@@ -38,3 +38,4 @@ gaussian_hair = ["strand_clearance.cpp", "tile.cu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

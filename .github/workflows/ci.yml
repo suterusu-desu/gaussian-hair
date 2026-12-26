@@ -25,6 +25,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
 
       - name: Set up Python 3.12 environment
         run: |
@@ -38,7 +39,7 @@ jobs:
 
       - name: Test
         working-directory: gaussian-hair
-        run: ../.venv/bin/pytest -q
+        run: ../.venv/bin/python -m pytest -q
 
       - name: Build package
         working-directory: gaussian-hair
