@@ -71,6 +71,44 @@ def load_splat_bundle(path: str | Path) -> dict[str, Any]:
         }
 
 
+def hair_field(splats: dict[str, Any], train: list[int]) -> dict[str, Any]:
+    """Add the covariance, opacity and training rows that the hair stages read.
+
+    Bundles store each splat as a w-first quaternion `q`, axis scales `s` and
+    opacity `o`.
+    """
+    out = dict(splats)
+    if "rgb" not in out and "c" in out:
+        out["rgb"] = out["c"]
+    if "cov" not in out:
+        q = np.asarray(out["q"], np.float64)
+        norms = np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
+        w, x, y, z = (q / norms).T
+        R = np.stack(
+            [
+                np.stack(
+                    [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                    -1,
+                ),
+                np.stack(
+                    [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                    -1,
+                ),
+                np.stack(
+                    [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+                    -1,
+                ),
+            ],
+            axis=1,
+        )
+        axes = R * np.asarray(out["s"], np.float64)[:, None]
+        out["cov"] = (axes @ axes.transpose(0, 2, 1)).astype(np.float32)
+    if "opacity" not in out:
+        out["opacity"] = np.asarray(out["o"], np.float32).reshape(-1).clip(0.0, 1.0)
+    out["train"] = np.asarray(train, np.int64)
+    return out
+
+
 def manifest_from_bundle(
     bundle_dir: str | Path,
     *,
@@ -85,25 +123,24 @@ def manifest_from_bundle(
 ) -> Path:
     """Create a `gaussian-hair` job manifest backed by a `gaussian-capture` splat-bundle.
 
-    Copies `cameras.npz` (`W`, `K`) and normalizes splat keys (`x`, `q`, `s`, `o`, `rgb`)
-    into `scene.npz` and `splats.npz` inside `out_dir`, keeping the head mesh head-agnostic.
+    Copies the cameras into `scene.npz` and the splats into `splats.npz` inside `out_dir`,
+    with the fields that the hair stages need. A bundle that does not say which views its
+    splats were fitted to is assumed to have used `train`.
     """
     data = load_splat_bundle(bundle_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     np.savez(out / "scene.npz", W=data["W"], K=data["K"])
-    sp = dict(data["splats"])
-    if "rgb" not in sp and "c" in sp:
-        sp["rgb"] = sp["c"]
-    np.savez(out / "splats.npz", **sp)
-
     splits = data.get("splits", {})
     n_views = int(len(data["W"]))
     if train is None:
         train = list(splits.get("train", range(max(1, n_views - 1))))
     if hold is None:
         hold = list(splits.get("val", splits.get("hold", [n_views - 1])))
+    np.savez(
+        out / "splats.npz", **hair_field(data["splats"], splits.get("train", train))
+    )
 
     def _rel(p: str | Path) -> str:
         pp = Path(p)

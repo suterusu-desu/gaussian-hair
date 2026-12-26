@@ -67,4 +67,32 @@ def test_splat_bundle_adapter(tmp_path):
     assert (tmp_path / "job/splats.npz").is_file()
     with np.load(tmp_path / "job/splats.npz") as sp:
         assert "rgb" in sp
+        assert sp["cov"].dtype == np.float32
+        assert sp["opacity"].dtype == np.float32
+        assert np.allclose(sp["cov"], 1.5**2 * np.eye(3), atol=1e-5)
+        assert sp["train"].tolist() == [0, 1, 2]
         assert sp["x"].shape == (16, 3)
+
+
+def test_hair_field_rotated_anisotropic_covariance():
+    from gaussian_hair.bundle import hair_field
+
+    # 90 deg rotation around Z swaps X and Y principal axes.
+    angle = np.pi / 2
+    q = np.array([[np.cos(angle / 2), 0.0, 0.0, np.sin(angle / 2)]], dtype=np.float32)
+    s = np.array([[3.0, 1.0, 0.5]], dtype=np.float32)
+    out = hair_field(
+        {
+            "x": np.zeros((1, 3), dtype=np.float32),
+            "q": q,
+            "s": s,
+            "o": np.array([0.8], dtype=np.float32),
+            "c": np.array([[0.2, 0.1, 0.05]], dtype=np.float32),
+        },
+        train=[0, 2],
+    )
+    expected = np.diag([1.0**2, 3.0**2, 0.5**2]).astype(np.float32)
+    assert out["cov"].dtype == np.float32
+    assert np.allclose(out["cov"][0], expected, atol=1e-5)
+    assert out["train"].tolist() == [0, 2]
+

@@ -1,30 +1,30 @@
-# Optical depth and coupled rods
+# Optical rods
 
-Start with calibrated images and an anisotropic hair field. Use millimeters,
-+Y down and +Z posterior. Supply the registered head, optional matching body,
-growth and exclusion masks, calibrated cameras, training photographs and mattes
-or a supported matte mode. The Gaussian archive needs `x`, `cov`, peak `opacity`
-and `train`. The capture's training rows and holdout must be disjoint.
+This is our best final fit. Each guide is treated as a thin elastic rod that resists bending and stretching, hangs under gravity and rests on the head. The rods are drawn over the photographs and bent until the two agree. They then grow into strands, and the pigment of the hair and the light in the room are estimated together, so the hair can be lit differently later.
 
-## Invocation
+The name joins both halves. *Optical* is how much light the hair blocks along each line of sight, which tells how deep the hair is. *Rods* keep the answer physically plausible where the photographs say little.
 
-For an existing Gaussian field install the `rods` extra with CUDA-enabled
-PyTorch, an available C++ compiler and nvcc. Add `"rods": {}` to
-`capture.json`. In an input-only directory the following interfaces invoke
-the same reconstruction.
+This page has two parts. The first is about running it. [Method and units](#method-and-units) is for readers who want the details.
 
-- CLI — `gaussian-hair run capture.json --device cuda`
-- Python — `Pipeline("capture.json", device="cuda").run()` from
-  `gaussian_hair.pipeline`
-- MCP — start `gaussian-hair-mcp` with a private job root and CUDA
-  device, then use `run_stage` with stage `run`.
+## Turn it on
 
-The explicit `rods` command, `Pipeline.rods()` and MCP stage `rods` also
-bootstrap a fresh capture without the manifest key. If a saved physical
-groom and its matching job are available, the explicit stage can instead
-refit them. Use one writer per job. A new run rebuilds initial routes.
-The `fit` extra is necessary for optional upstream dense Gaussian fitting.
-Select only one of `direct` or `rods`.
+You need an NVIDIA graphics card, a CUDA build of PyTorch, the CUDA toolkit (`nvcc`) and a C++ compiler. Install the `rods` extra as well.
+
+```sh
+python -m pip install -e ".[fit,rods]"
+```
+
+Add `"rods": {}` to `capture.json` and run as usual.
+
+```sh
+gaussian-hair run capture.json --device cuda
+```
+
+[Prepare a capture](CAPTURE.md) covers the rest of the file. From Python use `Pipeline("capture.json", device="cuda").run()`, and from an [AI assistant](MCP.md) run stage `run`.
+
+To refit an existing result, run stage `rods` instead of `run`. A capture can use `rods` or `direct`, not both. If you supply your own splats, `opacity` must be the peak value of each one.
+
+## Settings
 
 The initial streamlines combine measured training flow, Gaussian covariance,
 the scalp domain and any supplied local strokes and bounds. Elastic fairing,

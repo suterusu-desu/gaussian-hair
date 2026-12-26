@@ -1,4 +1,10 @@
-# Measured shell to seated fibers
+# From measured surface to seated hair
+
+Photographs only show the outside of a hairstyle. This page explains how the library
+decides what happens underneath, so that hair fills the volume, grows from the scalp
+and parts where it should. It covers the reasoning behind the default stages, some
+alternatives that stay switched off, and a set of small CPU experiments that test the
+ideas one at a time.
 
 The measured surface is a boundary condition. Even perfect outer tangent planes do
 not determine hidden hair density. Moving fibers behind an opaque shell changes
@@ -10,7 +16,8 @@ strip do not put any follicles inside it either.
 Conventions for the CPU experiments are mm, +Y down, +Z posterior, scalp width
 W, most inferior eligible y coordinate B. Use the actual collision body,
 including the shoulders. Body, masks, camera evidence and part are immutable.
-### Default reconstruction and research controls
+
+## Default reconstruction and research controls
 
 The default measured path now uses image-plane fusion with weak-patch recovery,
 same-bank leave-one-out interpolation, constrained elastic fairing, multimodal
@@ -235,7 +242,7 @@ model parameters, meshes or photographic data are included.
 ## Reproduce the CPU studies
 
 Use an environment with the fit dependencies and a C++17 compiler. Invoke
-from the worktree root, with an immutable input directory and separate new
+from the root of your checkout, with an immutable input directory and separate new
 output directories. The bench runs on CPU. No photo or model download occurs.
 
 ~~~sh

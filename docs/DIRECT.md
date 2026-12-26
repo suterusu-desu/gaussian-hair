@@ -1,4 +1,6 @@
-# Native connected-fiber fitting
+# Direct fitting
+
+Instead of bending a few thousand guides, this stage moves tens of thousands of finished hairs one by one until they match the photographs. It keeps small irregularities that guides smooth away, but it needs a good groom to start from. Use it as an alternative to [optical rods](RODS.md), never together with them.
 
 The native pass starts from an existing checked groom. It fits a stratified subset of the real fibers at the input pixel resolution. The host and cameras stay fixed. Store the same calibration, matte and training split used by the upstream flow fit.
 

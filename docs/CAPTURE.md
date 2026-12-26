@@ -1,0 +1,91 @@
+# Prepare a capture
+
+A job is a folder with a `capture.json` file and the pictures, cameras and head mesh it names. Every path is relative to that file. Use a separate folder for each experiment.
+
+This is a complete example.
+
+```json
+{
+  "mesh": "head.npz",
+  "scene_npz": "cameras.npz",
+  "training_frames": "rgb.npy",
+  "mattes": "matte.npy",
+  "matte_mode": "supplied",
+  "train": [0, 1, 2, 3, 4, 5],
+  "hold": [6, 7],
+  "splats": "splats.npz",
+  "rods": {}
+}
+```
+
+## The pieces
+
+| Key | What it holds |
+| --- | --- |
+| `training_frames` | All pictures as one NumPy array, `uint8` RGB, shaped (pictures, height, width, 3). Remove lens distortion first. |
+| `scene_npz` | One camera per picture. `W` maps world points to the camera, shaped (N, 3, 4) or (N, 4, 4). `K` maps the camera to pixels, shaped (N, 3, 3). |
+| `mattes`, `matte_mode` | Where the hair is. With `supplied`, `mattes` names an array (N, height, width) of hair coverage. See [mattes](#mattes) for the other modes. |
+| `mesh` | The head the hair grows from. See [the head mesh](#the-head-mesh). |
+| `train`, `hold` | Which pictures to learn from and which to keep for checking. Both lists need entries and must not overlap. Never put two copies of a picture on opposite sides. |
+| `splats` | Optional. An existing Gaussian field of the hair. See [splats](#splats). Without it the first stage fits one. |
+| `rods` | Optional. `{}` turns on [optical rods](RODS.md), our best final fit. It needs an NVIDIA graphics card. |
+
+Already have a bundle from [gaussian-capture](https://github.com/suterusu-desu/gaussian-capture)? This writes the file for you.
+
+```python
+from gaussian_hair.bundle import manifest_from_bundle
+
+manifest_from_bundle("bundle", mesh="head.npz", out_dir="job",
+                     training_frames="rgb.npy", mattes="matte.npy",
+                     extra={"matte_mode": "supplied", "rods": {}})
+```
+
+## Units and axes
+
+Everything is in millimeters. X points right, Y points down and Z points back, so a camera in front of the face looks along +Z. Pixel centers sit at half-integers, which puts the center of the first pixel at (0.5, 0.5).
+
+## The head mesh
+
+The library rebuilds hair, not heads. Bring any head that already lines up with the pictures, as `.glb`, `.obj` or `.npz`. A scan, a fitted face model or a hand-made mesh all work. Nothing depends on a particular topology.
+
+The mesh must
+
+- share the position and scale of the cameras, in the neutral pose of the photographs. If it is in meters, set `mm_per_unit` to 1000.
+- be the skin itself, without hair volume, and with its faces pointing outward.
+- mark where hair grows with `scalp` (per vertex) or `scalp_faces`, and mark ears, face and neck with `exclude` or `exclude_faces`. You need one of each. Where they disagree, `exclude` wins. Put the masks in the `.npz` or name a separate file as `masks`.
+- include whatever the hair rests on. If the photographs show only a head, a separate `body` can carry the shoulders. It must start with the same triangles.
+
+**Check the fit before anything else.** Roots sit on this mesh and every contact is measured against it, so a head that is 3 mm off visibly moves the hairline. The program cannot tell a wrong head from unusual hair.
+
+If you have splats of the whole head, name them as `splats` and run
+
+```sh
+gaussian-hair head capture.json
+```
+
+This compares the mesh with bare skin in the splats, around the face and ears. It warns when they are typically more than 2 mm apart and suggests the shift that would help most. Results go to `head-check.json`. The same check runs at the start of every job.
+
+If your splats contain only hair, or you let the program fit them, there is no skin to compare and the report says that nothing was checked. Name a second archive with skin points `x` as `skin`, or lay the mesh over a few photographs and look.
+
+`triangle_uvs` and `triangle_udim_tiles` are optional and give each root a texture coordinate. An exported GNM head can supply `skin_exterior` and `ears` groups in place of masks, together with explicit hairline bounds.
+
+## Mattes
+
+Supplied mattes work best, above all where hair and skin have similar colors. For a plain background there are two shortcuts. Set `matte_mode` to `chroma` and list the hair's RGB colors in `palette`, with an optional `background` color and `tolerance`. Or set it to `dark` for dark hair, which takes the background from the top left corner of each picture.
+
+## Splats
+
+An archive with `x` (N, 3), `cov` (N, 3, 3) in square millimeters, `opacity` (N) between 0 and 1, and `train`, the pictures it was fitted to. Optional `rgb` (N, 3) gives the hair its color. `train` must list every picture that was used, so that the pictures kept for checking stay independent.
+
+## Optional guidance
+
+The default needs no annotations. These help with a difficult hairstyle.
+
+- **Bounds.** `bounds` places the hairline and the part. `height_by_z` and `part_x_by_z` are lists of points with increasing Z, and `width` is the width of the part in millimeters. The defaults come from the mesh.
+- **Strokes.** `strokes` maps a picture number to lines you have drawn over the hair, each as `[width_mm, u0, v0, u1, v1, ...]` from root to tip. Draw the same lock in pictures that overlap. A stroke needs at least three points that fall on hair in the volume. Use training pictures only.
+- **Long hair.** `style.support_depth_mm` sets how far from the scalp to look for hair, from 2 to 250 mm. `style.drape_fraction` sets how much of the remaining hair follows the hanging locks, from 0 to 0.9. Both have defaults based on the head and the hair. Supply shoulders if the hair touches them.
+- **Conflicting outlines.** `hair_wisps.supported_routes` checks your edits against training pictures you choose and undoes those that the pictures contradict. Look at the opposite side afterwards.
+- **Cost.** `steps`, `size`, `bundles`, `copies`, `sections`, `curls` and `wisps` trade time for detail. `kernel` is `beta` or `gaussian`.
+- **Side silhouette.** `profile` takes `axis_limits_mm`, `center_mm`, `nape_mm` and `crown_mm`. See `compact` in [`hair_profile.py`](../gaussian_hair/hair_profile.py).
+
+`style` accepts every field of `GroomConfig` in [`config.py`](../gaussian_hair/config.py). [Shape the result by hand](REFINING.md) describes the useful ones.
