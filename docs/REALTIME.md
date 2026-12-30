@@ -34,11 +34,31 @@ compliant position-based form of the same energy. Stretch, bending and twist
 are solved together per strand with a direct block tridiagonal factorization,
 so stiffness does not depend on the iteration count.
 
-Before the package is written it is read back and tested. All rods hang for a
+Before the package is promoted it is read back and tested. All rods hang for a
 second under gravity and sag is measured. The head then turns 50 degrees in
 0.35 s and stops. Every sampled frame is checked against the mesh itself.
 `package.json` records `sag_mm`, `head_turn.strands_through_skin` and the
 clearance each rod needs.
+
+## Clearance of stored geometry
+
+Downsampling can turn a clear arch into a chord through the head. Widths
+follow the same physical arc stations as positions. The encoder rounds
+follicles outward and away from excluded triangles. It locally refits
+intersecting chords within 1.5 mm, keeping the barycentric binding and the
+physical radius. A failed check leaves the working `.partial` directory
+for diagnosis.
+
+The `clearance` section of `package.json` records continuous tapered-radius
+and centerline tests on the decoded strands and guides in both files
+against the collision mesh. Only initial, connected
+follicle contact on growth triangles is allowed. The separate
+`strand_error_mm.root_chord_dips` estimate samples an interpolated grid,
+which can differ from the triangle test near a root.
+
+The turn test checks guide geometry at 16 samples per second. The strand
+tests cover the stored neutral groom. To qualify animated follower strands
+or a deformed host, check those actual curves and poses in the consumer.
 
 ## groom.cgb
 
@@ -53,11 +73,13 @@ right, down and back.
   (denser near the follicle to preserve curved root arches over the part without
   chord-cutting the scalp, uniform along the hanging shaft).
 - `strand_radius` is uint8, scaled by `radius_scale`.
-- `strand_rods` and `strand_rod_weights` name three rods per strand. Add the
+- `strand_rods` and `strand_rod_weights` name three rods per strand. Divide
+  each byte weight by the row sum (255 in new packages). Add the
   weighted rod displacement, in the moving frame, to the strand.
 - `strand_face` and `strand_barycentric` attach the root to the head mesh.
 - `eumelanin`, `pheomelanin` and `roughness` hold eight samples along the arc.
 - `rod_points` and `rod_frames` give the pose at rest, with quaternions w, x, y, z.
+- `rod_radius` gives the physical radius in millimeters at each guide station.
 - `rod_rest_length`, `rod_rest_bend`, `rod_stretch_compliance`,
   `rod_bend_compliance` and `rod_mass` define the rod without weight.
 - `rod_clearance` is the distance in mm that a moving rod keeps from the skin.

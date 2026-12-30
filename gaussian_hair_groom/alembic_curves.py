@@ -325,5 +325,10 @@ def read_archive(path):
                 pos += 4 + struct.unpack_from("<I", head, pos)[0]
             walk(child, path + "/" + name)
 
-    walk(root[2], "")
+    try:
+        walk(root[2], "")
+    finally:
+        # Break the recursive closures. Otherwise the file stays mapped
+        # until cyclic GC and can block a checked package rename on Windows.
+        walk = properties = None
     return found

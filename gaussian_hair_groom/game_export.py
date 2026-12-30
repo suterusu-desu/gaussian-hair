@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from . import alembic_curves, shadow_field, strand_cards
+from .pack_clearance import Sweep, pack_strands, sample_radii, unpack_strands
 from .rest_shape import Rods, rest_shape
 from .rod_geometry import distances, respace, root_dense_fractions
 from .rod_motion import Simulation, Wall, head_turn, settle_wisps
@@ -113,6 +114,17 @@ def bind(points, rods, owner):
     return ids.astype("u2"), (weight / weight.sum(1, keepdims=True)).astype("f4")
 
 
+def encode_weights(weights):
+    """Preserve rigid translation exactly after byte quantization."""
+    q = np.asarray(weights, float)
+    share = q / q.sum(1, keepdims=True) * 255
+    floor = np.floor(share)
+    order = np.argsort(floor - share, axis=1, kind="stable")
+    extra = np.arange(q.shape[1]) < (255 - floor.sum(1, keepdims=True))
+    np.put_along_axis(floor, order, np.take_along_axis(floor, order, 1) + extra, 1)
+    return floor.astype("u1")
+
+
 def rest_curvature(points, radii, fibers, *, chunk=8192):
     """Stress-free curvature and torsion of every fiber, in 1/mm per point."""
     out = np.zeros(points.shape, "f4")
@@ -162,6 +174,7 @@ def shake(
     rest=2.5,
     rate=480,
     clearance=None,
+    batch_contact=False,
 ):
     """Turn the head sharply, stop, let it swing and check every sampled frame.
 
@@ -171,6 +184,7 @@ def shake(
     sim = Simulation(rods, wall, rate=rate, clearance=clearance)
     swing, step = [], rate // 16
     touched = np.zeros(len(rods.x), bool)
+    snapshots = []
     poses = head_turn(seconds, rate, degrees=degrees, center=center)
     peak = np.zeros(len(rods.x))
     hold = max(1, round(rest * rate / step))
@@ -181,7 +195,14 @@ def shake(
         )
         x = sim.local()
         swing.append(float(np.linalg.norm(x - rods.x, axis=2)[:, -1].mean()))
-        touched |= contact(x)
+        if batch_contact:
+            snapshots.append(x)
+        else:
+            touched |= contact(x)
+    if batch_contact:
+        # One BVH build for the entire sampled test on high-resolution heads.
+        hits = contact(np.concatenate(snapshots))
+        touched |= hits.reshape(len(snapshots), len(rods.x)).any(0)
     return {
         "degrees": degrees,
         "seconds": seconds,
@@ -249,21 +270,20 @@ def package(
     chosen = representatives(p, strips.owner)
     rod_frac = root_dense_fractions(rod_stations)
     guides = respace(p[chosen], rod_stations, fractions=rod_frac)
-    thick = np.stack(
-        [
-            np.interp(rod_frac, np.linspace(0, 1, r.shape[1]), a)
-            for a in r[chosen]
-        ]
-    )
+    thick = sample_radii(p[chosen], r[chosen], rod_frac).astype("f4")
     probe = job._probe()
+    sweep = Sweep(job.mesh, probe, body=body)
+    host = data["host"]
+    rod_host = host[chosen]
     solid = Solid(mesh.v, mesh.t, probe, 1.0, 10.0, resolution=256)
     wall = Wall(solid.grid, np.asarray(solid.low, float), float(solid.step), 0.9)
 
-    def contact(x):
-        thin = np.full((len(x), rod_stations - 1), 1e-7)
-        q = x[:, 1:] * 0.001
-        hit = probe.query(mesh.v * 0.001, mesh.t, q, thin, seated=False)
-        return np.asarray(hit).reshape(len(x), -1).any(1)
+    def contact(x, indices=None):
+        if indices is None:
+            indices = np.arange(len(guides))
+        ids = np.tile(indices, len(x) // len(indices))
+        bad, _ = sweep.failures(x, thick[ids], rod_host[ids])
+        return bad.any(1)
 
     # Find the least clearance at which each rod stays outside the mesh, both
     # hanging still and swinging. Rods are independent, so retry only a few.
@@ -280,7 +300,14 @@ def package(
     for _ in range(6):
         trial = rest_shape(guides[pending], thick[pending], fibers=rods.fibers[pending])
         room = 1.5 * clearance[pending] + 0.4
-        _, close = shake(trial, wall, center, contact, clearance=room)
+        _, close = shake(
+            trial,
+            wall,
+            center,
+            lambda x: contact(x, pending),
+            clearance=room,
+            batch_contact=True,
+        )
         pending = pending[close]
         if not len(pending):
             break
@@ -294,8 +321,12 @@ def package(
     k = min(curve_stations, p.shape[1])
     curve_frac = root_dense_fractions(k)
     fine = respace(p, k, fractions=curve_frac)
-    wide = np.stack(
-        [np.interp(curve_frac, np.linspace(0, 1, r.shape[1]), a) for a in r]
+    wide = sample_radii(p, r, curve_frac)
+    fine, curve_correction = sweep.correct(
+        fine,
+        (0.2 * wide).astype("f4").astype(float) * 5,
+        host,
+        decode=lambda x, _: alembic_curves.to_scene(x) * [10.0, -10.0, -10.0],
     )
     curvature = rest_curvature(fine, wide, rods.fibers[strips.owner])
 
@@ -335,18 +366,28 @@ def package(
         ),
     ]
     alembic_curves.write_archive(stage / "groom.abc", objects)
+    del objects, curvature
+    saved = alembic_curves.read_archive(stage / "groom.abc")
+
+    def verify_curves(entry, faces, stations):
+        shape = (len(faces), stations)
+        return sweep.verify(
+            entry[".geom/P"].reshape(*shape, 3) * [10.0, -10.0, -10.0],
+            entry[".geom/width"].reshape(shape).astype(float) * 5,
+            faces,
+        )
+
+    abc_check = verify_curves(saved["/strands"], host, k)
+    abc_guides = verify_curves(saved["/guides"], rod_host, rod_stations)
+    del saved
 
     strand_frac = root_dense_fractions(strand_stations)
     q = respace(p, strand_stations, fractions=strand_frac)
-    packed, low, scale = quantize(q)
-    back = packed * scale + np.asarray(low)
+    width = sample_radii(p, r, strand_frac)
+    strands, grid, correction = pack_strands(sweep, q, width, host)
+    back, _ = unpack_strands(strands, grid)
     loss = np.linalg.norm(respace(back, k, fractions=curve_frac) - fine, axis=2)
-    width = np.stack(
-        [
-            np.interp(strand_frac, np.linspace(0, 1, r.shape[1]), a)
-            for a in r
-        ]
-    )
+    del q, width, fine, wide
     root_mid = 0.5 * (back[:, 0] + back[:, 1])
     root_quarter = 0.75 * back[:, 0] + 0.25 * back[:, 1]
     root_chord_dips = int(
@@ -361,10 +402,9 @@ def package(
             optics[name] = (a / top * 255 + 0.5).astype("u1")
             optics[name + "_scale"] = np.float32([top / 255])
     arrays = {
-        "strand_points": packed,
-        "strand_radius": (width / r.max() * 255 + 0.5).astype("u1"),
+        **strands,
         "strand_rods": ids,
-        "strand_rod_weights": (weights * 255 + 0.5).astype("u1"),
+        "strand_rod_weights": encode_weights(weights),
         "strand_group": group.astype("u2"),
         "strand_card": strips.owner.astype("u2"),
         "strand_face": data["host"].astype("u4"),
@@ -372,6 +412,7 @@ def package(
         "strand_root_uv": np.asarray(root_uv, "f4"),
         **optics,
         "rod_points": rods.x.astype("f4"),
+        "rod_radius": thick,
         "rod_frames": rods.q.astype("f4"),
         "rod_rest_length": rods.length.astype("f4"),
         "rod_rest_bend": rods.bend.astype("f4"),
@@ -384,21 +425,33 @@ def package(
     }
     info = {
         "units": "mm, g, s. Right, down, back. Quaternions are w, x, y, z.",
-        "point_low": low,
-        "point_scale": scale,
-        "radius_scale": float(r.max() / 255),
+        **grid,
         "gravity": [0, 9810, 0],
         "station_fractions": strand_frac.tolist(),
         "rod_station_fractions": rod_frac.tolist(),
         "manifest": job.tag,
     }
     write_pack(stage / "groom.cgb", arrays, info)
-    # Judge the rods an engine will read, not the ones in memory.
-    rods = packed_rods(read_pack(stage / "groom.cgb")[0])
+    # Test the actual storage precision and the entire decoded shaft.
+    reopened, header = read_pack(stage / "groom.cgb")
+    strands_check = sweep.verify(
+        *unpack_strands(reopened, header), reopened["strand_face"]
+    )
+    rods = packed_rods(reopened)
+    thick = reopened["rod_radius"]
+    rod_host = reopened["rod_face"]
+    margin = reopened["rod_clearance"]
+    rod_check = sweep.verify(rods.x, thick, rod_host)
     held = Simulation(rods, wall, clearance=margin)
     held.rest(1.0)
     drift = np.linalg.norm(held.x - rods.x, axis=2)
-    motion, _ = shake(rods, wall, center, contact, clearance=margin)
+    motion, crossed = shake(
+        rods, wall, center, contact, clearance=margin, batch_contact=True
+    )
+    if crossed.any():
+        raise ValueError(
+            f"Moving rods intersect host after packing: {int(crossed.sum())}"
+        )
 
     absorption = None
     if "eumelanin" in data and "absorbers" in data:
@@ -430,11 +483,17 @@ def package(
         "unsettled_rods": len(loose),
         "wisp_fibers": bonded,
         "head_turn": motion,
+        "clearance": {
+            "alembic_strands": abc_check | curve_correction,
+            "alembic_guides": abc_guides,
+            "packed_strands": strands_check | correction,
+            "packed_rods": rod_check,
+        },
         "rod_clearance_mm": np.percentile(margin, [50, 95, 100]).tolist(),
         "strand_error_mm": {
             "p95": float(np.percentile(loss, 95)),
             "max": float(loss.max()),
-            "quantization": float(abs(back - q).max()),
+            "quantization": correction["quantization"],
             "root_chord_dips": root_chord_dips,
         },
         "volume": volume,
