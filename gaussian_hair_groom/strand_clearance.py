@@ -27,7 +27,12 @@ class Probe:
         cache = Path(cache)
         cache.mkdir(parents=True, exist_ok=True)
         source = Path(__file__).with_suffix(".cpp")
-        key = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+        flags = ["-std=c++17", "-O3"]
+        if os.name == "nt":
+            # Another runtime DLL earlier on PATH would crash the worker.
+            flags.append("-static")
+        recipe = source.read_bytes() + " ".join(flags).encode()
+        key = hashlib.sha256(recipe).hexdigest()[:16]
         self.exe = cache / (
             "strand-clearance-" + key + (".exe" if os.name == "nt" else "")
         )
@@ -39,7 +44,7 @@ class Probe:
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 built = Path(tmp) / self.exe.name
                 subprocess.run(
-                    [compiler, "-std=c++17", "-O3", str(source), "-o", str(built)],
+                    [compiler, *flags, str(source), "-o", str(built)],
                     check=True,
                     timeout=120,
                 )
