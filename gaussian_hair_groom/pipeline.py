@@ -111,6 +111,14 @@ class Pipeline:
             root / m["masks"] if "masks" in m else None,
             m.get("mm_per_unit", 1),
         )
+        if (
+            m.get("separate_hair")
+            and "group_names" in self.mesh
+            and not {"scalp", "scalp_faces"}.intersection(self.mesh)
+        ):
+            from .config import scalp_masks
+
+            self.mesh.update(scalp_masks(self.mesh))
         self.tag = hashlib.sha256(manifest.read_bytes()).hexdigest()
 
     def _probe(self):
@@ -171,7 +179,15 @@ class Pipeline:
         """Measure strand directions in the training photographs."""
         from .flow import disagreement, measure, spread
 
-        a = self.field()
+        a = self.field(raw=True)
+        separation = None
+        if self.meta.get("separate_hair"):
+            from .fiber_evidence import separate
+
+            a, separation = separate(
+                self.capture, self.mesh, a, self.views(40), self._probe()
+            )
+            np.savez(self.root / "hair-field.npz", **a, manifest=np.asarray(self.tag))
         width = np.ptp(self.mesh["vertices"][domain(self.mesh)[0], 0])
         scale = width / 146
         rows = self.meta.get("flow_views", self.views(160))
@@ -180,6 +196,8 @@ class Pipeline:
         found = measure(self.capture, self.mesh, a, rows, scale)
         np.savez(self.root / "flow.npz", **found)
         report = {"manifest": self.tag, "views": rows, "points": len(found["x"])}
+        if separation is not None:
+            report["separation"] = separation
         if getattr(self.capture, "view_plan", None) is not None:
             report["direction_support"] = spread(self.capture.W[rows]).tolist()
         # Keep raw rod jobs blind to validation photographs, including diagnostics.
@@ -215,8 +233,16 @@ class Pipeline:
             raise ValueError("Changed manifest, measure strand directions again")
         return load(path)
 
-    def field(self):
-        a = load(self.root / self.meta.get("splats", "splats.npz"))
+    def field_path(self, *, raw=False):
+        if self.meta.get("separate_hair") and not raw:
+            return self.root / "hair-field.npz"
+        return self.root / self.meta.get("splats", "splats.npz")
+
+    def field(self, *, raw=False):
+        a = load(self.field_path(raw=raw))
+        if self.meta.get("separate_hair") and not raw:
+            if a.pop("manifest").item() != self.tag:
+                raise ValueError("Changed capture, repeat hair separation in flow")
         if "train" not in a:
             raise ValueError(
                 "Declare upstream Gaussian training row IDs in the splat archive"
@@ -263,7 +289,7 @@ class Pipeline:
             self.mesh,
             v,
             self.meta.get("style", {}),
-            self.root / self.meta.get("splats", "splats.npz"),
+            self.field_path(),
         )
         s = Scalp(self.mesh, v, bounds, style, measured=flow is not None)
         save(self.root / "style.json", vars(s.config))
@@ -281,7 +307,7 @@ class Pipeline:
         from .auto_seed import combine, seed
 
         flow = self.measured()
-        source = load(self.root / self.meta.get("splats", "splats.npz"))
+        source = self.field()
         options = self.meta.get("auto_seed", {})
         if flow is None:
             v, s = self.surface()
@@ -505,7 +531,7 @@ class Pipeline:
         # Measured guides already carry the height of the crown.
         if self.measured() is None:
             stats["crown"] = crown(s, candidate["points"])
-        source = load(self.root / self.meta.get("splats", "splats.npz"))
+        source = self.field()
         mode = self.meta.get(
             "color_mode", "splat" if "rgb" in source and not s.config.legacy else "flat"
         )

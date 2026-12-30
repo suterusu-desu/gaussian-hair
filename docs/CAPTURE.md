@@ -38,6 +38,41 @@ gaussian-hair-groom from-bundle bundle --mesh head.npz --out job --frames rgb.np
 
 If the bundle already includes saved `frames/` (or `mattes/`), omit `--frames` / `--mattes` and `from-bundle` packs them automatically. The same helper is available in Python as `gaussian_hair.bundle.manifest_from_bundle`.
 
+## Whole-head bundles and high-resolution stills
+
+For dark hair against a plain bright background, you can run a whole-head capture with
+
+```sh
+gaussian-hair-groom from-bundle bundle --mesh head.npz --frames rgb.npy --out job --matte-mode dark --balance-views --rods
+gaussian-hair-groom run job/capture.json --device cuda
+gaussian-hair-groom package job/capture.json
+```
+
+Use `--matte-mode supplied` for hair coverage mattes. A whole-person foreground matte includes skin, so use `dark` or prepare hair-specific masks when that is all the bundle contains. The bundle and cameras must use millimeters.
+
+With `--rods`, the converter sets `separate_hair` and links the calibrated hair exposures from the bundle's optional `stills` array as `hair_stills`. The conversion leaves the pixels at full resolution. An entry like this describes a single crop with an independent camera.
+
+```json
+{
+  "id": "sideburn",
+  "image": "stills/sideburn.png",
+  "resolution": [4096, 4096],
+  "W": [[1,0,0,0],[0,1,0,0],[0,0,1,620],[0,0,0,1]],
+  "K": [[9200,0,2048],[0,9200,2048],[0,0,1]],
+  "tags": ["macro", "sideburn-left"],
+  "weight": 0.7
+}
+```
+
+Supply measured cameras in the bundle world frame. Each `W` is a rigid world-to-camera transform, `K` is in undistorted original pixels and resolution is width then height. Paths in the bundle are absolute or relative to its root. A still can have a single-channel foreground `matte`, with 255 inside. Add `hair-matte` to the tags only if that matte is specific to hair.
+
+- Tag full-head hair exposures `haired`. Add `top` for an elevated view revealing the part.
+- Tag close-ups `macro` and one of `hairline`, `part`, `parting`, `nape`, `ear-left`, `ear-right`, `sideburn`, `sideburn-left` or `sideburn-right`. The camera determines which side is visible.
+- `clean`, `hold`, `heldout`, `holdout`, `val`, `test`, `validation` and `evaluation` are excluded. Keep orientation-only references and unregistered pictures outside the array. Each exposure must have a distinct image path, separate from orbit frames.
+- `weight` defaults to 1. Reduce it when the subject has changed the arrangement of a lock or exposed more of the nape. Omit a sensor whose geometry does not line up.
+
+The [rod fit](RODS.md#calibrated-fiber-evidence) uses these exposures separately from the orbit split. After fitting, `groom.npz` contains the complete strand geometry. The [real-time package](REALTIME.md) is in `job/package`.
+
 ## Multiple orbits and elevations
 
 Opt in when converting a calibrated bundle to give a short tilted pass a say in the fit, even when a level pass has many more frames.
@@ -86,7 +121,9 @@ This compares the mesh with bare skin in the splats, around the face and ears. I
 
 If your splats contain only hair, or you let the program fit them, there is no skin to compare and the report says that nothing was checked. Name a second archive with skin points `x` as `skin`, or lay the mesh over a few photographs and look.
 
-`triangle_uvs` and `triangle_udim_tiles` are optional and give each root a texture coordinate. An exported GNM head can supply `skin_exterior` and `ears` groups in place of masks, together with explicit hairline bounds.
+`triangle_uvs` and `triangle_udim_tiles` are optional and give each root a texture coordinate. An optional per-vertex `ears` array in the mesh or mask file marks the pinnae for depth-tested hair separation.
+
+For an upright head with no authored growth mask, a `from-bundle --rods` job can derive one with `config.scalp_masks(mesh)`. Give the mesh a string array `group_names` with `skin_exterior` and `ears`, and a numeric `groups` array of shape (groups, vertices) with weights in [0, 1]. Mark both ears. Their spacing sets the scale for a growth envelope over the forehead, temples, crown and nape. Inspect the envelope on the mesh and use explicit masks if the hairline falls outside it. Authored growth masks take precedence.
 
 ## Mattes
 

@@ -15,7 +15,7 @@ from .strand_fit import Hull, Strands, coverage, topology
 from .view_sampling import representative_indices, weight_photographs
 
 
-def photograph(capture, scalp, index):
+def photograph(capture, scalp, index, *, support=None):
     """Prepare full-resolution evidence and visibility of fixed head primitives."""
     W, K = capture.W[index], capture.K[index]
     rgb = capture.frames[index]
@@ -33,6 +33,8 @@ def photograph(capture, scalp, index):
         if len(gap):
             body, _, z = cast(scalp.torso, o[gap], d[gap])
             depth[gap] = np.minimum(depth[gap], np.where(body < 0, 1e6, z))
+    if support is not None:
+        hair = support(W, K, depth.reshape(hair.shape), hit.reshape(hair.shape), hair)
     axis, weight = tangents(rgb, hair)
     inside = cv2.dilate((hair > 0.05).astype("u1"), np.ones((3, 3), "u1"))
     away = cv2.distanceTransform(1 - inside, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)

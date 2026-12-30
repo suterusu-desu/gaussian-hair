@@ -76,6 +76,9 @@ def observation(view, bands, center):
     mix = edge * 0.58 * boundary * np.clip((hi - lo - 0.08) / 0.3, 0, 1)
     goal = (matte + (value - matte) * mix) * (1 - seam * trough)
     weights = np.maximum(edge, seam)
+    if "reliability" in view:
+        weights *= view["reliability"]
+        seam *= view["reliability"]
     return goal, weights, seam
 
 
@@ -88,7 +91,7 @@ def render_allocation(points, radii, mass, arc, camera, edges):
     # mass to diameter times screen length, with a smooth subpixel floor.
     scale = camera["K"][0, 0] / (0.5 * (a[:, 2] + b[:, 2])).clamp_min(0.01)
     length = ((w - u).square().sum(1) + 1.0e-5).sqrt() / scale
-    sigma = r.flatten() + 0.19
+    sigma = r.flatten() + camera.get("lateral_blur", 0.19)
     beta_norm = math.sqrt(12) * 256 / 315
     strength = (
         (2 * beta_norm * 5 / (math.pi * 12)) * (r * mass[:, None]).flatten() / sigma
@@ -126,7 +129,10 @@ def allocation_loss(result, view):
     ridge = ((diff - sm).abs() * mask).sum() / denom
     orient = axis.norm(dim=2) - (axis * view["axis"].float()).sum(-1)
     flow = (orient * view["weight"].float() * mask).sum() / denom
-    outline = (diff.square() * (0.15 + 0.85 * target)).mean()
+    outline = diff.square() * (0.15 + 0.85 * target)
+    if view.get("local", False):
+        outline = outline * roi
+    outline = outline.mean()
     return torch.stack((shape, ridge, flow, outline))
 
 
@@ -210,6 +216,7 @@ def fit_distribution(
     resolution=84,
     samples=24576,
     random_seed=924,
+    details=(),
 ):
     """Optimize a fixed quadrature of the source distribution, before any LOD."""
     start = time.monotonic()
@@ -227,8 +234,11 @@ def fit_distribution(
         raise ValueError("Invalid scalp transport configuration")
     n, k = groom["points"].shape[:2]
     if steps is None:
-        steps = max(192 if n > 4096 else 3, (len(views) + batch - 1) // batch)
+        steps = max(
+            192 if n > 4096 else 3, (len(views) + batch - 1) // batch, len(details)
+        )
     rng = np.random.default_rng(random_seed)
+    detail_rng = np.random.default_rng([random_seed, 1])
 
     def send(x):
         return torch.as_tensor(x, device=device, dtype=torch.float32)
@@ -262,7 +272,7 @@ def fit_distribution(
     bands = witnesses(groom["points"], chart, host)
 
     def camera(v):
-        signals = observation(v, bands, chart.center)
+        signals = observation(v, v.get("root_bands", bands), chart.center)
         return {
             "W": send(v["W"]),
             "K": send(v["K"]),
@@ -270,10 +280,16 @@ def fit_distribution(
             "axis": send(v["axis"]).half(),
             "weight": send(v["weight"]).half(),
             "evidence": send(np.stack(signals, -1)).half(),
-            "overhead": float(np.clip((v["W"][2, 1] - 0.25) * 3, 0, 1)),
+            "overhead": 1.0
+            if v.get("part")
+            else float(np.clip((v["W"][2, 1] - 0.25) * 3, 0, 1)),
+            "local": "sensor" in v,
+            "lateral_blur": v.get("lateral_blur", 0.19),
         }
 
     photos = [camera(v) for v in views]
+    detail_photos = [camera(v) for v in details]
+    detail_visits = np.zeros(len(details), int)
     params = src.new_zeros((resolution, resolution, 5), requires_grad=True)
     optimizer = torch.optim.Adam([params], lr=0.095, eps=2.0e-9)
     loss_weights = src.new_tensor([1.0, 0.22, 0.23, 1.1])
@@ -290,18 +306,29 @@ def fit_distribution(
         r = physical_radius(radius, field.radius, fine)
         paths, width, pop = [x.detach().requires_grad_() for x in (q, r, mass)]
         losses = 0
-        for j in indices:
-            v = photos[j]
+        exposures = [
+            (photos[j], views[j].get("camera_share", 1.0) / batch) for j in indices
+        ]
+        if details:
+            # Preserve every scheduled orbit visit. A native crop is one
+            # extra bounded gradient, independent of its pixel count.
+            if step % len(details) == 0:
+                detail_order = detail_rng.permutation(len(details))
+            detail = detail_order[step % len(details)]
+            detail_visits[detail] += 1
+            exposures.append(
+                (detail_photos[detail], 0.18 * details[detail]["camera_share"])
+            )
+        for v, share in exposures:
             img = render_allocation(paths, width, pop, arc, v, edges)
             loss = allocation_loss(img, v)
-            share = views[j].get("camera_share", 1.0)
-            ((loss @ loss_weights) * share / batch).backward()
+            ((loss @ loss_weights) * share).backward()
             depth = loss.new_zeros(())
             if v["overhead"] > 0:
                 exposed = render_allocation(paths, width, 0.22 * pop, arc, v, edges)
                 depth = partial_transmission(exposed, v, 0.22) * v["overhead"]
-                (0.38 * depth * share / batch).backward()
-            losses = losses + torch.cat((loss.detach(), depth.detach()[None]))
+                (0.38 * depth * share).backward()
+            losses = losses + share * torch.cat((loss.detach(), depth.detach()[None]))
         prior = params.square().mean()
         smooth = sum(params.diff(dim=i).square().mean() for i in (0, 1))
         reg = (
@@ -319,7 +346,7 @@ def fit_distribution(
         )
         optimizer.param_groups[0]["lr"] = 0.095 * (1 - 0.92 * (step / steps) ** 2)
         optimizer.step()
-        history.append((losses / batch).cpu().numpy())
+        history.append(losses.cpu().numpy())
         if (step + 1) % 48 == 0:
             print("Scalp fit", step + 1, np.mean(history[-24:], axis=0), flush=True)
     history = np.stack(history)
@@ -342,6 +369,7 @@ def fit_distribution(
         "center": chart.center,
         "random_seed": np.int64(random_seed),
         "visits": visits,
+        "detail_visits": detail_visits,
         "history": history,
         "source_count": np.int64(n),
     }
@@ -354,6 +382,10 @@ def fit_distribution(
         "max_jacobian": float(jac.max()),
         "travel_mm": np.percentile(shift, [50, 90, 99]).tolist(),
         "cameras": int((visits > 0).sum()),
+        "stills": [
+            {"sensor": view["sensor"], "origin": list(view["origin"]), "visits": int(n)}
+            for view, n in zip(details, detail_visits, strict=True)
+        ],
         "loss": np.mean(history, axis=0).tolist(),
         "seconds": time.monotonic() - start,
     }

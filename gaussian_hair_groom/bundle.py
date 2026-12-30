@@ -202,14 +202,13 @@ def manifest_from_bundle(
     if up.shape != (3,) or not 0 < np.linalg.norm(up) < np.inf:
         raise ValueError("Invalid camera world vertical")
     schedule = None
-    if balance_views or crossing is not None or elevation_weight is not None:
-        from .view_sampling import prepare_schedule
-
+    rods = extra is not None and extra.get("rods") is not None
+    if rods or balance_views or crossing is not None or elevation_weight is not None:
         if not set(train) <= set(splits.get("train", train)) or set(train).intersection(
             hold
         ):
             raise ValueError(
-                "Angular sampling requires training cameras outside the evaluation split"
+                "Fitting requires training cameras outside the evaluation split"
             )
         if any(
             set(train).intersection(rows)
@@ -218,9 +217,12 @@ def manifest_from_bundle(
         ):
             raise ValueError("Reserved views are not training cameras")
         if extra and set(extra).intersection(
-            {"train", "hold", "view_sampling", "scene_npz"}
+            {"train", "hold", "view_sampling", "scene_npz", "hair_stills"}
         ):
             raise ValueError("Extra settings cannot replace the scheduled camera split")
+    if balance_views or crossing is not None or elevation_weight is not None:
+        from .view_sampling import prepare_schedule
+
         schedule = prepare_schedule(
             data["W"],
             take_ids,
@@ -257,6 +259,21 @@ def manifest_from_bundle(
     }
     if schedule is not None:
         manifest["view_sampling"] = schedule
+    if rods:
+        from .hair_stills import select_stills
+
+        if data["manifest"].get("units", "millimeters") != "millimeters":
+            raise ValueError(
+                "Convert cameras and splat positions/scales to millimeters"
+            )
+        stills = select_stills(
+            data["manifest"].get("stills", []),
+            data["root"],
+            reserved=data.get("frames", []),
+        )
+        manifest["hair_stills"] = [s.record(_rel) for s in stills]
+        # Includes ordinary head-only captures without auxiliary exposures.
+        manifest["separate_hair"] = True
     if training_frames is not None:
         manifest["training_frames"] = _rel(training_frames)
     elif data.get("frames"):

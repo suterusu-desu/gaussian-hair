@@ -24,6 +24,37 @@ gaussian-hair-groom run capture.json --device cuda
 
 To refit an existing result, run stage `rods` instead of `run`. A capture can use `rods` or `direct`, not both. If you supply your own splats, `opacity` must be the peak value of each one.
 
+## Calibrated fiber evidence
+
+For a [whole-head bundle](CAPTURE.md#whole-head-bundles-and-high-resolution-stills),
+`head` reads the full field. During `flow`, up to 40 training cameras observe
+the projected anisotropic footprints in depth order. The integrated weight
+of each pixel is incoming transmittance times opacity. Rays stop at the
+host mesh. This distinguishes a long pale splat over a pinna from a real
+curl in front of it, even if both centers project onto the hair. Optional
+capture fringe estimates need corroboration from the orbit. A connectivity
+check removes isolated skin detail while allowing locks to hang below the
+growth area. Later stages use `hair-field.npz` with indices back to the
+unchanged source cloud. In automatic rod mattes, a dark skin feature away
+from the scalp must lie near visible projected fibers. This keeps eyes and
+brows out of the target without restricting free wisps or supplied mattes.
+
+Still images contribute to oriented structure and physical root placement.
+The ridge detector runs on original pixels, with overlapping tiles. It
+checks both sides of each fiber before pooling measurements for the 3D
+tangent solve. The orbit protects well-constrained locks from contradictory
+close-ups. Visible crown samples compare a candidate part with both banks.
+
+During follicle fitting, the solver projects the growth boundary and part
+into each calibrated still. It selects up to four native 512-pixel windows
+per close-up and two per whole-head picture. A shifted principal point
+keeps the original pixel spacing. Each step adds a window to the orbit
+batch. Gradients through the rendered shafts refine density, radius,
+departure and follicle position. A pinna exposed in a close-up cannot by
+itself erase a curl. Inspect the selected sensor IDs, window origins and
+visits in the scalp fit alongside the original photographs. A camera with
+no visible growth witnesses contributes no such window.
+
 ## Settings
 
 The initial streamlines combine measured training flow, Gaussian covariance,

@@ -170,6 +170,9 @@ class Capture:
             if self.alpha.shape != self.frames.shape[:3]:
                 raise ValueError("Mismatched matte sequence")
         self.gray_scale = 60 if self.mode == "dark" else 255
+        from .hair_stills import select_stills
+
+        self.stills = select_stills(meta.get("hair_stills", []), root)
 
     def observation(self, i):
         return observe(

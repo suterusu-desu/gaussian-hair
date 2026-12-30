@@ -187,13 +187,74 @@ def load_mesh(path, masks=None, scale=1.0):
         raise ValueError("Expected NPZ, OBJ or GLB")
     if masks:
         with np.load(masks) as labels:
-            if set(labels.files) - {"scalp", "exclude", "scalp_faces", "exclude_faces"}:
+            if set(labels.files) - {
+                "scalp",
+                "exclude",
+                "scalp_faces",
+                "exclude_faces",
+                "ears",
+            }:
                 raise ValueError("Unexpected mask key")
             data.update(labels)
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("Invalid millimetre conversion")
     data["vertices"] = np.asarray(data["vertices"], float) * scale
     return data
+
+
+def ear_weights(mesh):
+    """Optional pinna labels. The rest of the head remains a depth occluder."""
+    labels = mesh.get("ears")
+    if labels is None and "group_names" in mesh:
+        groups = dict(zip(mesh["group_names"], mesh["groups"], strict=True))
+        labels = groups.get("ears")
+    if labels is None:
+        return np.zeros(len(mesh["vertices"]), "f4")
+    ear = np.asarray(labels, "f4")
+    if ear.shape != (len(mesh["vertices"]),) or not ((ear >= 0) & (ear <= 1)).all():
+        raise ValueError("Expected per-vertex ear weights between zero and one")
+    return ear
+
+
+def scalp_masks(mesh):
+    """Derive a conservative growth envelope from labelled skin and both ears.
+
+    All dimensions are relative to ear spacing in the upright mesh frame.
+    This limits where photographs can *place roots*. Shafts remain free to
+    pass over ears, cheeks, shoulders and the back of the neck.
+    """
+    v = np.asarray(mesh["vertices"], float)
+    if "group_names" not in mesh or "skin_exterior" not in mesh["group_names"]:
+        raise ValueError(
+            "Supply scalp/exclude masks or label exterior skin and both ears"
+        )
+    groups = dict(zip(mesh["group_names"], mesh["groups"], strict=True))
+    ear = ear_weights(mesh)
+    skin = np.asarray(groups["skin_exterior"]) > 0.9
+    pinna = v[ear > 0.25]
+    if len(pinna) < 4 or not np.isfinite(pinna).all() or np.ptp(pinna[:, 0]) == 0:
+        raise ValueError("Supply scalp/exclude masks or label both ears")
+    axis = 0.5 * (np.min(pinna[:, 0]) + np.max(pinna[:, 0]))
+    left = np.median(pinna[pinna[:, 0] < axis], axis=0)
+    right = np.median(pinna[pinna[:, 0] >= axis], axis=0)
+    width = right[0] - left[0]
+    if not np.isfinite(width) or width <= 0 or np.ptp(pinna[:, 1]) > width:
+        raise ValueError("Supply scalp/exclude masks or label both ears")
+    x, y, z = ((v - (left + right) * 0.5) / width).T
+    # Forehead above the brow, a narrow temple corridor and posterior
+    # scalp down to the nape. Use smooth depth transitions on each flank.
+    crown = y < -0.36
+    temple = (abs(x) > 0.34) & (y < np.interp(z, [-0.42, -0.18], [-0.33, 0.10]))
+    rear = y < np.interp(z, [-0.30, 0.0, 0.20, 0.40], [-0.36, -0.18, 0.27, 0.41])
+    scalp = skin & (ear < 0.01) & (crown | temple | rear)
+    for name in ("left_brow_region", "middle_brow_region", "right_brow_region"):
+        if name in groups:
+            scalp &= groups[name] < 0.05
+    if "exclude" in mesh:
+        scalp &= ~np.asarray(mesh["exclude"], bool)
+    if not scalp[mesh["triangles"]].all(1).any():
+        raise ValueError("No growth faces inside the ear-relative scalp envelope")
+    return {"scalp": scalp, "exclude": ~scalp}
 
 
 def domain(mesh):

@@ -162,6 +162,19 @@ def test_cpu_transport_visits_every_training_camera_and_moves():
     assert summary["cameras"] == 9 and state["visits"].sum() == 16
     assert np.all(np.abs(state["coefficients"]).max((0, 1)) > 0)
     assert summary["min_jacobian"] > 0.14
+    # The same orbit visits with a calibrated close-up must change the
+    # learned physical distribution, without adding a new orbit row.
+    macros = [dict(v, matte=1 - mat, sensor="nape", camera_share=1.0, origin=(31, 9))]
+    fitted, stats = fit_distribution(
+        g, host, chart, [v] * 9, device="cpu", resolution=8, steps=2, details=macros
+    )
+    np.testing.assert_array_equal(fitted["visits"], state["visits"])
+    assert stats["stills"] == [{"sensor": "nape", "origin": [31, 9], "visits": 2}]
+    assert np.abs(fitted["coefficients"] - state["coefficients"]).max() > 1e-5
+    fitted, _ = fit_distribution(
+        g, host, chart, [v] * 9, device="cpu", resolution=8, steps=2, details=macros * 2
+    )
+    np.testing.assert_array_equal(fitted["visits"], state["visits"])
     for cfg in (
         {"steps": 0},
         {"resolution": 4},

@@ -99,6 +99,14 @@ def part_line(capture, mesh, scene, field, ids, scale=1.0):
         uv = np.float32(q[:, :2] / q[:, 2:]) - 0.5
         value = cv2.remap(detail, uv[:, :1], uv[:, 1:], cv2.INTER_LINEAR)
         line += value.reshape(gx.shape) / len(chosen)
+    auxiliary = False
+    if getattr(capture, "stills", ()):
+        from .root_windows import part_contrast
+
+        signal, support = part_contrast(capture.stills, scene, seam, hit, scale)
+        gain = (0.38 if chosen else 1.0) * support.reshape(gx.shape)
+        line += gain * (np.clip(signal.reshape(gx.shape), -0.7, 0.7) - line)
+        auxiliary = bool(np.any(gain))
     # Flat hair over the crown barely tilts, so its slope only breaks ties. The
     # seam is brighter than dark hair and darker than fair hair. Try both.
     prior = 0.12 * turn - 0.1 * ((gx - center[0]) / (34 * scale)) ** 2
@@ -113,7 +121,7 @@ def part_line(capture, mesh, scene, field, ids, scale=1.0):
     x = gaussian_filter1d(xs[path], 1.4, mode="nearest")
     # The part ends where the scalp line fades out.
     lit = seen > 0.3 * np.percentile(seen, 85)
-    end = seam_extent(lit) if chosen else len(zs) - 1
+    end = seam_extent(lit) if chosen or auxiliary else len(zs) - 1
     keep = slice(0, end + 1)
     return np.column_stack([zs[keep], x[keep]])
 

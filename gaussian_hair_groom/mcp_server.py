@@ -121,6 +121,15 @@ def manifest(root, job):
         )
         if k in m
     }
+    stills = m.get("hair_stills", [])
+    if not isinstance(stills, list):
+        raise ValueError("Invalid calibrated stills")
+    for index, still in enumerate(stills):
+        if not isinstance(still, dict):
+            raise ValueError("Expected a calibrated still")
+        assets[f"still-{index}-image"] = still.get("image")
+        if still.get("matte") is not None:
+            assets[f"still-{index}-matte"] = still["matte"]
     for key, value in assets.items():
         if (
             not isinstance(value, str)
@@ -130,6 +139,8 @@ def manifest(root, job):
             raise ValueError("Expected local asset filename")
         asset = folder / value
         exts = (".glb", ".obj", ".npz") if key in ("mesh", "body") else (".npy", ".npz")
+        if key.startswith("still-"):
+            exts = (".png", ".jpg", ".jpeg", ".tif", ".tiff")
         if (
             asset.suffix.lower() not in exts
             or not asset.is_file()

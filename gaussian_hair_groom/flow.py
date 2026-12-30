@@ -188,6 +188,39 @@ def patch_weight(axis, contrast, uv, sample):
     return weight
 
 
+def fuse_planes(measured, orbit, stills):
+    """Blend depth-ordered evidence into the orbit tangent constraints.
+
+    All three tensors use upper-triangle order xx,xy,xz,yy,yz,zz.
+    Incongruent close-ups cannot rotate a well-constrained 3D curl into
+    another lock. A broad or single-view orbit leaves room for a second
+    calibrated interpretation plane.
+    """
+
+    def normalized(a):
+        mass = a[:, 0] + a[:, 3] + a[:, 5]
+        return a / np.maximum(mass[:, None], 1e-8), mass
+
+    base, _ = normalized(measured)
+    ordered, count = normalized(orbit)
+    photo, strength = normalized(stills)
+    blend = 0.30 * np.clip(count / 0.9, 0, 1)
+    base = base + (ordered - base) * blend[:, None]
+    if not np.any(strength):
+        return base
+    rows, cols = np.triu_indices(3)
+    matrix = np.zeros((len(base), 3, 3), "f4")
+    matrix[:, rows, cols] = matrix[:, cols, rows] = base
+    values, vectors = np.linalg.eigh(matrix)
+    tangent = vectors[:, :, 0]
+    dyad = tangent[:, rows] * tangent[:, cols]
+    residual = (photo * dyad * [1, 2, 2, 1, 2, 1]).sum(1)
+    fixed = np.clip((values[:, 1] - values[:, 0]) / 0.075, 0, 1)
+    agree = 1 - fixed * np.clip((residual - 0.06) / 0.23, 0, 1)
+    gain = np.clip(0.48 * strength / (strength + 0.18), 0, 0.48) * agree
+    return base + gain[:, None] * (photo - base)
+
+
 def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
     """Return strand axes, outward normals and confidence at visible hair points."""
     ids = list(ids)
@@ -236,6 +269,10 @@ def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
         raise ValueError("Too few hair points are visible in the training views")
     x, normal, votes = x[keep], unit(normal[keep]), votes[keep]
     tensor = tensor[keep] / votes[:, None]
+    if "orbit_planes" in splats:
+        tensor = fuse_planes(
+            tensor, splats["orbit_planes"][keep], splats["still_planes"][keep]
+        )
     # Neighbours a few millimetres away on the same layer share the direction.
     reach = 2.6 * scale
     distance, near = cKDTree(x).query(x, k=min(32, len(x)), workers=workers)

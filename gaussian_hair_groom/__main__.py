@@ -66,7 +66,7 @@ def main(argv=None):
     parser.add_argument(
         "--rods",
         action="store_true",
-        help="Enable optical-rod final fitting (`rods: {}`) in capture.json for from-bundle",
+        help="Set up hair separation, calibrated hair stills and optical rods in the job",
     )
     parser.add_argument(
         "--recipe", help="Training-view lock and arc annotations for refine"

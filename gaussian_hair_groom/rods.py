@@ -330,8 +330,14 @@ def reconstruct(
     # Drop them per view so a full camera pool fits in workstation memory.
     from concurrent.futures import ThreadPoolExecutor
 
+    support = None
+    if job.meta.get("separate_hair") and job.capture.mode != "supplied":
+        from .fiber_evidence import HairSupport, brow_faces
+
+        support = HairSupport(field, domain(job.mesh)[1], brow_faces(job.mesh))
+
     def observation(index):
-        view = photograph(job.capture, scalp, index)
+        view = photograph(job.capture, scalp, index, support=support)
         del view["cell"], view["away"]
         return view
 
@@ -477,9 +483,20 @@ def reconstruct(
     # geometry before fitting any scalp controls.
     save_curves(stage / "quadrature.npz", out)
     np.savez(stage / "optics.npz", **intrinsic)
+    from .root_windows import native_windows
+
+    windows = native_windows(job, out["points"], chart, head)
     model, allocation = fit_distribution(
-        out, head, chart, views, device=job.device, batch=batch, **(transport or {})
+        out,
+        head,
+        chart,
+        views,
+        device=job.device,
+        batch=batch,
+        details=windows,
+        **(transport or {}),
     )
+    del windows
     model.update(
         manifest=np.asarray(job.tag),
         capacity=np.int64(min(20 * count, 2 * quadrature)),
