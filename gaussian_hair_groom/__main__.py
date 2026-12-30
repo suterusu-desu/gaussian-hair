@@ -27,6 +27,7 @@ def main(argv=None):
             "lod",
             "drape",
             "refine",
+            "polish",
             "check",
             "export",
             "motion",
@@ -52,11 +53,11 @@ def main(argv=None):
         "--out",
         "--output",
         dest="output",
-        help="New job folder for from-bundle or benchmark, or a new JSON file for views",
+        help="New job folder for from-bundle, polish or benchmark, or a new JSON file for views",
     )
     parser.add_argument(
         "--mesh",
-        help="Aligned head for from-bundle, or a same-topology render host for check and package",
+        help="Aligned head for from-bundle, or a same-topology render host for polish, check and package",
     )
     parser.add_argument("--frames", help="Optional RGB uint8 .npy frame stack for from-bundle")
     parser.add_argument("--mattes", help="Optional hair matte .npy stack for from-bundle")
@@ -99,8 +100,8 @@ def main(argv=None):
         help="Number of training representatives to inspect with views",
     )
     args = parser.parse_args(argv)
-    if args.mesh and args.stage not in ("from-bundle", "check", "package"):
-        parser.error("--mesh applies to from-bundle, check and package")
+    if args.mesh and args.stage not in ("from-bundle", "polish", "check", "package"):
+        parser.error("--mesh applies to from-bundle, polish, check and package")
     if args.stage != "from-bundle" and (
         args.balance_views
         or args.crossing is not None
@@ -149,6 +150,13 @@ def main(argv=None):
         return
     if args.budgets is not None and args.stage != "lod":
         parser.error("--budgets applies to lod")
+    if args.stage == "polish":
+        from .rod_polish import polish
+
+        if not args.output or args.refined or args.device != "cpu":
+            parser.error("polish runs on CPU and requires a new sibling --out folder")
+        print(polish(args.manifest, args.output, mesh=args.mesh))
+        return
     from .pipeline import Pipeline
 
     job = Pipeline(args.manifest, device=args.device, blender=args.blender)

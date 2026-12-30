@@ -12,6 +12,36 @@ for an engine. Python callers use `Pipeline.package()` and MCP callers use
 | shadow-count.dds, shadow-visibility.dds | 64³ self-shadowing volume |
 | package.json | Sizes, hashes and every measured property |
 
+## Separate aligned bends and ends
+
+Inspect the reconstructed strands closely before exporting. A group of
+parallel fibers turning back through the same plane can look cut short
+from the side, even halfway along its length. If the fit has repeated
+returns, comb-like departures or parallel ends, try a separate CPU pass
+on a finished rod job with at least 32 stations per strand.
+
+```sh
+gaussian-hair-groom polish job/capture.json --out candidate
+gaussian-hair-groom package candidate/capture.json
+```
+
+Choose a new sibling folder so relative calibration paths keep working.
+If using a revised render surface, pass the same `--mesh` to both commands.
+The Python entry point is `gaussian_hair_groom.rod_polish.polish(source, output, mesh=path)`.
+
+The solver finds turns along each three-dimensional shaft and gradually
+rotates the bend plane among sibling fibers. It varies straight departures
+and tapered ends only where nearby strands point in similar directions.
+The first edge, root binding, strand IDs, widths and material samples stay
+fixed. Length may vary by up to 6.5 percent per strand. If a change causes
+contact after the seated edge, the original strand is retained. The whole
+candidate must then pass the ordinary full-radius checks on every host.
+
+The new job keeps the original manifest and fitting inputs. The copied
+`rods.json` describes the source fit. Existing packages and LODs stay with
+the source job. Use matched views to compare the result before promotion,
+then rebuild the package to test the new guide motion and decoded curves.
+
 ## Check a revised render mesh
 
 If unbound surfaces were sculpted after the groom fit, use the registered
