@@ -704,7 +704,12 @@ def export(
 
 
 def verify(path, scalp, probe, poses):
-    data = np.load(path)
+    with np.load(path) as data:
+        return verify_arrays(data, scalp, probe, poses)
+
+
+def verify_arrays(data, scalp, probe, poses):
+    """Run the same full checks on the same physical samples for each host."""
     host, bary = data["host"], data["bary"]
     p = data["points"].reshape(len(host), -1, 3) * 0.001
     radius = data["radii"].reshape(p.shape[:2]) * 0.001

@@ -101,8 +101,12 @@ def test_rounding_near_excluded_face_preserves_the_boundary_and_full_width(tmp_p
     assert sweep.verify(decoded, radius, host)["excluded_seats"] == 0
 
 
-def test_package_reopens_guide_radii_and_all_exported_strands(tmp_path, monkeypatch):
+@pytest.mark.parametrize("alternate", [False, True])
+def test_package_reopens_guide_radii_and_all_exported_strands(
+    tmp_path, monkeypatch, alternate
+):
     from gaussian_hair_groom import strand_fit
+    from gaussian_hair_groom.pipeline import Pipeline
 
     mesh = plate()
     host = SimpleNamespace(
@@ -113,7 +117,17 @@ def test_package_reopens_guide_radii_and_all_exported_strands(tmp_path, monkeypa
         np.arange(-36, 37, dtype="f4")[None, None], (73, 73, 73)
     ).copy()
     solid = SimpleNamespace(grid=grid, low=np.full(3, -36.0), step=1.0)
-    monkeypatch.setattr(strand_fit, "Solid", lambda *args, **kwargs: solid)
+    render = mesh["vertices"].copy()
+    if alternate:
+        # An unbound corner moves within the plane. The synthetic signed
+        # distance field is still exact everywhere near the test strands.
+        render[-1, 0] += 1.0
+
+    def solver_surface(v, t, *args, **kwargs):
+        np.testing.assert_array_equal(v, render)
+        return solid
+
+    monkeypatch.setattr(strand_fit, "Solid", solver_surface)
     probe = Probe(tmp_path / "probe")
     n, count = 24, 24
     x = np.linspace(-13, -3, n)[:, None]
@@ -135,20 +149,20 @@ def test_package_reopens_guide_radii_and_all_exported_strands(tmp_path, monkeypa
         host=face,
         bary=bary,
         parent=np.zeros(n, int),
-        points=p,
-        radii=r,
+        points=p.reshape(-1, 3),
+        offsets=np.arange(n + 1) * count,
+        radii=r.ravel(),
     )
     sweep = Sweep(mesh, probe)
-    job = SimpleNamespace(
-        mesh=mesh,
-        root=tmp_path,
-        tag="synthetic",
-        check=lambda: sweep.verify(p, r, face),
-        surface=lambda: (None, host),
-        _probe=lambda: probe,
-    )
+    job = object.__new__(Pipeline)
+    job.mesh, job.root, job.tag, job.meta = mesh, tmp_path, "synthetic", {}
+    job.surface = lambda: (None, host)
+    job._probe = lambda: probe
+    target = tmp_path / "render.npz"
+    np.savez(target, vertices=render, triangles=mesh["triangles"])
     report = package(
         job,
+        mesh=target if alternate else None,
         cards=3,
         rod_stations=10,
         strand_stations=12,
@@ -157,6 +171,16 @@ def test_package_reopens_guide_radii_and_all_exported_strands(tmp_path, monkeypa
         resolution=12,
     )
     found, info = read_pack(tmp_path / "package" / "groom.cgb")
+    if alternate:
+        checkout = report["host_checkout"]
+        assert info["registered_host"] == checkout["registered_host"]
+        assert info["registered_host"]["changed_vertices"] == 1
+        assert checkout["manifest"] == info["manifest"] == "synthetic"
+        assert checkout["fit"]["strands"] == checkout["render"]["strands"] == n
+        assert (tmp_path / "check-mesh.json").exists()
+    else:
+        assert "registered_host" not in info and "host_checkout" not in report
+        assert (tmp_path / "check.json").exists()
     assert found["rod_radius"].shape == (3, 10)
     assert (found["strand_rod_weights"].sum(1) == 255).all()
     assert report["head_turn"]["strands_through_skin"] == 0
@@ -165,3 +189,5 @@ def test_package_reopens_guide_radii_and_all_exported_strands(tmp_path, monkeypa
     assert report["clearance"]["alembic_guides"]["segments"] == 3 * 9
     assert all(item["affected_strands"] == 0 for item in report["clearance"].values())
     assert sweep.verify(*unpack_strands(found, info), face)["affected_strands"] == 0
+    # An open NumPy archive can keep the job locked on Windows.
+    (tmp_path / "groom.npz").rename(tmp_path / "checked.npz")

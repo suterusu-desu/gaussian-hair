@@ -12,6 +12,36 @@ for an engine. Python callers use `Pipeline.package()` and MCP callers use
 | shadow-count.dds, shadow-visibility.dds | 64³ self-shadowing volume |
 | package.json | Sizes, hashes and every measured property |
 
+## Check a revised render mesh
+
+If unbound surfaces were sculpted after the groom fit, use the registered
+render mesh as an additional collision host. Keep the original mesh and
+`capture.json` intact.
+
+```sh
+gaussian-hair-groom check job/capture.json --mesh final-surface.npz
+gaussian-hair-groom package job/capture.json --mesh final-surface.npz
+```
+
+The package command runs both checks itself. The separate check is useful
+before committing to the full export. The equivalent Python calls are
+`job.check(mesh=path)` and `job.package(mesh=path)`. Pass the path relative
+to the working directory and use the same units as the original input.
+
+- The revision must have identical vertex count, triangle order, winding
+  and corner IDs, including the body if used for collision. All three
+  corners of each occupied root triangle must retain their exact positions.
+- Both surfaces are checked at the full strand count and native radii.
+  The original growth mask still applies. A changed face cannot acquire
+  a seating exemption. No strand is transported or rebound.
+- The new `check-mesh.json` records both results alongside the original
+  manifest digest, render mesh and groom file hashes, and hashes of both
+  collision geometries. The original `check.json` remains intact.
+- The render mesh drives the simulation distance field, chord checks,
+  guide motion and decoded package verification. The CGB header contains
+  `registered_host` and `package.json` contains `host_checkout`. Verify
+  the digests against the intended files before loading a package.
+
 ## Rods that hang as groomed
 
 A captured hairstyle is already deformed by gravity. Used as a rest shape, it

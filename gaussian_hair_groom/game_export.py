@@ -219,6 +219,7 @@ def package(
     job,
     folder=None,
     *,
+    mesh=None,
     cards=960,
     rod_stations=40,
     strand_stations=40,
@@ -228,22 +229,64 @@ def package(
 ):
     """Write the real-time package next to a checked groom."""
     from .rods import hosts
-    from .strand_fit import Solid
 
-    job.check()
     folder = Path(folder or job.root / "package")
     if folder.exists():
         raise FileExistsError("Preserve the existing package or remove it first")
-    data = np.load(job.root / "groom.npz")
+    if mesh is None:
+        job.check()
+        _, scalp = job.surface()
+        body = hosts(job, scalp)[2] if (job.root / "rods.json").exists() else None
+        collision = scalp if body is None else body
+        checkout = None
+    else:
+        # Both the native-radius checkout and every decoded sweep must
+        # use the same in-memory render surface. The original capture
+        # still owns all binding triangles and the growth policy.
+        collision, checkout = job.check(mesh=mesh)
+        body = scalp = collision
+    with np.load(job.root / "groom.npz") as data:
+        return _write_checked(
+            job,
+            folder,
+            data,
+            scalp,
+            body,
+            collision,
+            checkout,
+            cards,
+            rod_stations,
+            strand_stations,
+            curve_stations,
+            atlas,
+            resolution,
+        )
+
+
+def _write_checked(
+    job,
+    folder,
+    data,
+    scalp,
+    body,
+    collision,
+    checkout,
+    cards,
+    rod_stations,
+    strand_stations,
+    curve_stations,
+    atlas,
+    resolution,
+):
+    """Keep the source archive open only for the duration of a verified export."""
+    from .strand_fit import Solid
+
     n = len(data["host"])
     p = data["points"].reshape(n, -1, 3).astype(float)
     r = data["radii"].reshape(n, -1).astype(float)
     macro = data["macro"] if "macro" in data else data["parent"]
     if np.unique(macro).size > cards:
         macro = np.zeros(n, int)
-    _, scalp = job.surface()
-    body = hosts(job, scalp)[2] if (job.root / "rods.json").exists() else None
-    mesh = scalp if body is None else body
     center = (scalp.v[scalp.t[scalp.eligible]].reshape(-1, 3)).mean(0)
     center = 0.5 * (center + scalp.v.mean(0))
     stage = folder.with_name(folder.name + ".partial")
@@ -275,7 +318,7 @@ def package(
     sweep = Sweep(job.mesh, probe, body=body)
     host = data["host"]
     rod_host = host[chosen]
-    solid = Solid(mesh.v, mesh.t, probe, 1.0, 10.0, resolution=256)
+    solid = Solid(collision.v, collision.t, probe, 1.0, 10.0, resolution=256)
     wall = Wall(solid.grid, np.asarray(solid.low, float), float(solid.step), 0.9)
 
     def contact(x, indices=None):
@@ -431,9 +474,13 @@ def package(
         "rod_station_fractions": rod_frac.tolist(),
         "manifest": job.tag,
     }
+    if checkout is not None:
+        info["registered_host"] = collision.provenance
     write_pack(stage / "groom.cgb", arrays, info)
     # Test the actual storage precision and the entire decoded shaft.
     reopened, header = read_pack(stage / "groom.cgb")
+    if checkout is not None and header.get("registered_host") != collision.provenance:
+        raise ValueError("Stored render host differs from the checked binding")
     strands_check = sweep.verify(
         *unpack_strands(reopened, header), reopened["strand_face"]
     )
@@ -499,6 +546,8 @@ def package(
         "volume": volume,
         "files": {},
     }
+    if checkout is not None:
+        report["host_checkout"] = checkout
     for path in sorted(stage.iterdir()):
         if path.name != "package.json":
             with path.open("rb") as f:
@@ -507,6 +556,8 @@ def package(
                 "bytes": path.stat().st_size,
                 "sha256": digest,
             }
+    if checkout is not None:
+        collision.confirm()
     (stage / "package.json").write_text(json.dumps(report, indent=1), encoding="utf8")
     stage.replace(folder)
     return report

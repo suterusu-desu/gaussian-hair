@@ -50,8 +50,15 @@ class Solid:
                 vertices.min(0) + vertices.max(0) - step * (resolution - 1)
             ) * 0.5
         self.step = step
-        grid = np.stack(np.meshgrid(*map(np.arange, shape), indexing="ij"), -1)
-        points = (self.low + step * grid.reshape(-1, 3)).astype("f4")
+        # Construct the same regular lattice without three full index
+        # volumes and a second, double precision XYZ grid.
+        points = np.empty((*shape, 3), "f4")
+        for i in range(3):
+            line = self.low[i] + step * np.arange(shape[i])
+            dims = [1, 1, 1]
+            dims[i] = shape[i]
+            points[..., i] = line.reshape(dims)
+        points = points.reshape(-1, 3)
         scene = EmbreeScene()
         TriangleMesh(scene, vertices.astype("f4"), triangles.astype("i4"))
         face = np.cross(
@@ -60,24 +67,31 @@ class Solid:
         )
         # Leaving through a back face means the ray began inside. Three axes
         # vote, which tolerates a small opening in the host.
-        votes = np.zeros(len(points), int)
-        for axis in np.eye(3, dtype="f4"):
-            hit = cast(scene, points, np.broadcast_to(axis, points.shape))[0]
-            votes += (hit >= 0) & (face[hit] @ axis > 0)
+        votes = np.zeros(len(points), "u1")
+        for i, axis in enumerate(np.eye(3, dtype="f4")):
+            for start in range(0, len(points), 524288):
+                sl = slice(start, start + 524288)
+                rays = points[sl]
+                hit = cast(scene, rays, np.broadcast_to(axis, rays.shape))[0]
+                votes[sl] += (hit >= 0) & (face[hit, i] > 0)
         # Exact distances matter only near the surface.
         from scipy.ndimage import distance_transform_edt
 
         inside = (votes >= 2).reshape(shape)
+        del scene, face, votes
         rough = distance_transform_edt(~inside) - distance_transform_edt(inside)
         distance = rough * step
         near = abs(rough) < 4
-        ids = probe.query(
-            vertices * 0.001, triangles, points[near.ravel()][None] * 0.001
-        )[0]
+        near_points = points[near.ravel()]
+        del points, rays
+        ids = probe.query(vertices * 0.001, triangles, near_points[None] * 0.001)[0]
         from .strand_binding import triangle_feet
 
-        feet = triangle_feet(points[near.ravel()], vertices[triangles[ids]])[0]
-        exact = np.linalg.norm(points[near.ravel()] - feet, axis=1)
+        exact = np.empty(len(ids))
+        for start in range(0, len(ids), 65536):
+            sl = slice(start, start + 65536)
+            feet = triangle_feet(near_points[sl], vertices[triangles[ids[sl]]])[0]
+            exact[sl] = np.linalg.norm(near_points[sl] - feet, axis=1)
         distance[near] = np.where(inside[near], -exact, exact)
         self.grid = distance.astype("f4")
 

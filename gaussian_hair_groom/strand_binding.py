@@ -139,16 +139,16 @@ def contacts(points, vertices, triangles):
         np.ascontiguousarray(vertices, "f4"),
         np.ascontiguousarray(triangles, "i4"),
     )
-    delta = np.diff(points, axis=1)
-    size = np.linalg.norm(delta, axis=-1)
-    direction = unit(delta)
-    hits = np.zeros(size.shape, dtype=bool)
+    hits = np.zeros((len(points), points.shape[1] - 1), dtype=bool)
     for i in range(0, len(points), 2048):
         part = slice(i, i + 2048)
-        d = direction[part].reshape(-1, 3)
+        # Bound temporary memory even for multi-million-station grooms.
+        delta = np.diff(points[part], axis=1)
+        size = np.linalg.norm(delta, axis=-1)
+        d = unit(delta).reshape(-1, 3)
         origin = points[part, :-1].reshape(-1, 3) + d * 0.000001
         ids, _, dist = cast(scene, origin, d)
-        hits[part] = ((ids >= 0) & (dist < size[part].ravel() - 0.000001)).reshape(
+        hits[part] = ((ids >= 0) & (dist < size.ravel() - 0.000001)).reshape(
             hits[part].shape
         )
     del handle

@@ -16,7 +16,7 @@ from .hair_curls import breakup
 from .hair_export import bound_curves, controls
 from .hair_finish import release, style
 from .hair_fit import Scalp, feed, lift_strokes
-from .hair_groom import bundles, children, export, verify
+from .hair_groom import bundles, children, export, verify_arrays
 from .hair_lod import write_lines
 from .hair_motion import witness
 from .hair_volume import Capture, Volume, validate_views
@@ -851,7 +851,8 @@ class Pipeline:
         print(report)
         self.check()
 
-    def check(self, folder=None, *, standing=False):
+    def check(self, folder=None, *, standing=False, mesh=None):
+        """Test the unaltered archive on the fit host and optional render host."""
         _, s = self.surface()
         if standing or (
             (not folder or folder == self.root)
@@ -863,16 +864,48 @@ class Pipeline:
             s = self.standing(s)
         folder = folder or self.root
         path = folder / "groom.npz"
-        d = load(path)
+        if mesh is not None:
+            from .registered_host import RegisteredHost
+
+            with np.load(path) as archive:
+                render = RegisteredHost.load(
+                    mesh, path, s, archive["host"], self.meta.get("mm_per_unit", 1)
+                )
+        with np.load(path) as archive:
+            d = {k: archive[k] for k in ("host", "bary", "offsets", "points", "radii")}
+        probe = self._probe()
+        result = self._check_surface(s, d, probe)
+        if mesh is not None:
+            checkout = self._check_surface(render, d, probe, registered=True)
+            render.confirm()
+            record = {
+                "manifest": self.tag,
+                "registered_host": render.provenance,
+                "fit": result,
+                "render": checkout,
+            }
+            print(record, flush=True)
+            save(folder / "check-mesh.json", record)
+            return render, record
+        print(result)
+        save(folder / "check.json", result)
+        growth = self.root / "growth" / "clearance.json"
+        if folder == self.root and growth.is_file():
+            stats = json.loads(growth.read_text())
+            stats.update(
+                retained=result["strands"], final={"neutral": result["neutral"]}
+            )
+            save(folder / "clearance.json", stats)
+
+    def _check_surface(self, s, d, probe, *, registered=False):
         p, _ = bound_curves(d, s.v, s.t)
         if (
             not np.isin(d["host"], s.eligible).all()
             or not (np.isfinite(d["radii"]) & (d["radii"] > 0)).all()
         ):
             raise ValueError("Invalid root or radii")
-        probe = self._probe()
         v = s.v * 0.001
-        result = verify(path, s, probe, {"neutral": v})
+        result = verify_arrays(d, s, probe, {"neutral": v})
         r = d["radii"].reshape(p.shape[:2]) * 0.001
         _, returns = probe.seat_contacts(v, s.t, p[:, :2] * 0.001, r[:, :2])
         if excluded_seats(
@@ -880,7 +913,7 @@ class Pipeline:
             probe,
             p,
             d["radii"].reshape(p.shape[:2]),
-            body=s if "body" in self.meta else None,
+            body=s if registered or "body" in self.meta else None,
         ).any():
             raise ValueError("Seated edge touches an excluded triangle")
         if (
@@ -894,13 +927,7 @@ class Pipeline:
             seat_returns=0,
             excluded_seats=0,
         )
-        print(result)
-        save(folder / "check.json", result)
-        growth = self.root / "growth" / "clearance.json"
-        if folder == self.root and growth.is_file():
-            stats = json.loads(growth.read_text())
-            stats.update(retained=len(p), final={"neutral": result["neutral"]})
-            save(folder / "clearance.json", stats)
+        return result
 
     def export(self, blender=None, source=None):
         source = source or self.root

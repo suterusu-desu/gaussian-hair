@@ -54,7 +54,10 @@ def main(argv=None):
         dest="output",
         help="New job folder for from-bundle or benchmark, or a new JSON file for views",
     )
-    parser.add_argument("--mesh", help="Aligned head mesh (.npz, .glb, .obj) for from-bundle")
+    parser.add_argument(
+        "--mesh",
+        help="Aligned head for from-bundle, or a same-topology render host for check and package",
+    )
     parser.add_argument("--frames", help="Optional RGB uint8 .npy frame stack for from-bundle")
     parser.add_argument("--mattes", help="Optional hair matte .npy stack for from-bundle")
     parser.add_argument("--masks", help="Optional separate scalp/exclude mask archive for from-bundle")
@@ -96,6 +99,8 @@ def main(argv=None):
         help="Number of training representatives to inspect with views",
     )
     args = parser.parse_args(argv)
+    if args.mesh and args.stage not in ("from-bundle", "check", "package"):
+        parser.error("--mesh applies to from-bundle, check and package")
     if args.stage != "from-bundle" and (
         args.balance_views
         or args.crossing is not None
@@ -172,6 +177,10 @@ def main(argv=None):
         job.lod(args.budgets)
     elif args.stage == "export":
         job.export(args.blender, folder)
+    elif args.stage == "check" and args.mesh:
+        job.check(folder, mesh=args.mesh)
+    elif args.stage == "package" and args.mesh:
+        job.package(mesh=args.mesh)
     elif args.stage in ("motion", "check"):
         getattr(job, args.stage)(folder)
     else:
