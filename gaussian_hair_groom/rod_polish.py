@@ -260,6 +260,15 @@ def _fit_candidate(job, mesh):
         print(
             f"Kept {hit.sum()} original strands near the collision surface", flush=True
         )
+    if getattr(job, "capture", None) is not None:
+        from .clear_skin import crossing
+        from .direct_fit import observations
+
+        views = observations(job.capture, scalp, job.views(48))
+        center = scalp.v.mean(0)
+        onto = crossing(q, views, center)[0] & ~crossing(p, views, center)[0]
+        q[onto] = p[onto]
+        print(f"Kept {onto.sum()} original strands beside bare skin", flush=True)
     if mesh is not None:
         surfaces[-1].confirm()
     data["points"] = q.reshape(-1, 3)

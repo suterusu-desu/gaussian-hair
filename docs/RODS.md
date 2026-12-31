@@ -481,6 +481,22 @@ station. The dense hair keeps its own limits.
 and width checks should use the dense hair. `rods/airy.npz` stores the replaced
 hairs, so every detail level gets the same ones.
 
+## No hair on bare skin
+
+The short fringe at the hairline, wisps and loose hairs are drawn at random and
+not measured. Some would lie on a forehead or a temple that the photographs show
+to be bare. `clear_skin` looks along the line of sight from 48 training views
+through each place of a hair. If the line ends on plain skin, no hair is there.
+Skin with narrow dark lines on it does not count as plain. A place is empty if at
+least three views say so and they outnumber those that see hair by three to two.
+
+The fringe draws three times as many arcs as it needs and keeps those that touch
+no empty place. After all finishing steps, a hair that still runs into one ends
+just before it (`finish.cleared_skin`), and so do loose hairs
+(`airy.cleared_skin`). A hair whose root lies in such a place becomes a stub, so
+follicles stay in place. `polish` keeps the original of
+each hair that it would move onto bare skin.
+
 ## Combed hair beside the face
 
 Four steps in `face_frame` settle the dense long hair before the loose hair is

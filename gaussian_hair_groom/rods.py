@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .airy_layer import add_airy_layer, restore_airy, save_airy
+from .clear_skin import clear_skin
 from .config import domain
 from .direct_fit import photograph
 from .error_guide import sculpt
@@ -477,6 +478,7 @@ def reconstruct(
         device=job.device,
         effort=min(1.0, finishing["steps"] / 120),
     )
+    finishing["cleared_skin"] = clear_skin(out, subset(48), head.center)
     apply_material(out, intrinsic)
     np.savez(stage / "finish.npz", **shape)
     # The design measure is independent of the output budget. Save patch
@@ -514,6 +516,9 @@ def reconstruct(
         np.random.default_rng(1210),
         curly=not long,
         **loose_hair(long),
+    )
+    airy["cleared_skin"] = clear_skin(
+        out, subset(48), head.center, rows=np.flatnonzero(out["airy"])
     )
     apply_material(out, intrinsic)
     save_airy(stage / "airy.npz", out)

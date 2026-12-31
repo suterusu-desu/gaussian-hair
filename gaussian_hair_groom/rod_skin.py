@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 
+from .clear_skin import crossing
 from .fiber_families import hairpins, transport_offset
 from .optical_depth import ease, unit
 from .part_banks import feather_front, root_locks, zigzag
@@ -300,15 +301,26 @@ def skin(host, scalp, chart, g, seed, model, frame, owners, wisp, rng):
     return {k: v[ok] for k, v in data.items()}, ok
 
 
-def fringe(host, scalp, chart, g, seed, model, frame, rng, target):
-    """Spend part of the same fixed strand budget on bound fine roots."""
+def fringe(host, scalp, chart, g, seed, model, frame, rng, target, views=None):
+    """Spend part of the same fixed strand budget on bound fine roots.
+
+    The arcs are drawn at random. With photographs, draw spare ones and leave out
+    those that would lie on skin seen to be bare.
+    """
     curly = frame["curly"]
     count = round(target * (0.047 if curly else 0.021))
     stations = frame["p"].shape[1]
-    result = fringe_geometry(host, chart, rng, count, stations, curly=curly)
+    spare = 3 if views else 1
+    result = fringe_geometry(host, chart, rng, spare * count, stations, curly=curly)
     if result is None:
         return None
+    if views:
+        keep = np.flatnonzero(~crossing(result[2], views, host.center, most=0)[0])
+        result = [a[keep[:count]] for a in result]
     face, bary, points = result
+    count = len(points)
+    if not count:
+        return None
     parent = seat_nearby(points[:, 0], frame["p"][:, 0], capacity=9)
     fine = np.ones(count, bool)
     colors = palette(
@@ -399,7 +411,9 @@ def synthesize(
         raise ValueError("A guide may carry at most twenty fibers")
     goal = round(target * (0.0175 if curly else 0.015))
     want = np.full(count, 20)
-    accents = fringe(host, scalp, chart, g, seed, model, frame, accent_rng, target)
+    accents = fringe(
+        host, scalp, chart, g, seed, model, frame, accent_rng, target, views
+    )
     parts = [accents] if accents is not None else []
     passes = []
     reserved = np.zeros(count, bool)
