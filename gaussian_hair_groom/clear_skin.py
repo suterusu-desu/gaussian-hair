@@ -14,6 +14,7 @@ from scipy.ndimage import (
     maximum_filter,
     minimum_filter,
 )
+from scipy.spatial import cKDTree
 
 from .airy_layer import light
 from .fiber_families import hairpins
@@ -21,6 +22,7 @@ from .hair_groom import strand_shape
 from .rod_geometry import bend_admissible, distances
 
 CELL = 4
+EDGE = 0.04  # Shortest edge between two stations, in millimeters.
 
 
 def skin_cells(view, center, *, clear=0.03):
@@ -101,9 +103,9 @@ def crossing(points, views, center, *, step=3, most=0.04):
 def clear_skin(groom, views, center, *, rows=None):
     """End hairs where they would run onto bare skin. Follicles stay in place.
 
-    A hair that starts on such skin stays as a stub. Every shortened hair still
-    passes the shape checks that later stages apply, so it can be seated again.
-    Returns the number of shortened hairs.
+    Every shortened hair still passes the shape checks that later stages apply, so
+    it can be seated again. A hair that starts on such skin is left as a stub and
+    marked in ``groom["stub"]``. Returns the number of shortened hairs.
     """
     points = groom["points"]
     rows = np.arange(len(points)) if rows is None else np.asarray(rows)
@@ -129,28 +131,47 @@ def clear_skin(groom, views, center, *, rows=None):
         ok &= ~strand_shape(cut)[1]
         points[rows[j[ok]]] = cut[ok]
         open_[j[ok]] = False
+    if "stub" not in groom:
+        groom["stub"] = np.zeros(len(points), bool)
     rows, arc = rows[~open_], arc[~open_]
+    left = distances(points[rows].astype(float)).sum(1)
+    groom["stub"][rows] = left < 1.1 * _least(p.shape[1])
     if "pigment_mm" in groom:
         # A shorter hair keeps the color it had at the same distance from its root.
         groom["pigment_mm"][rows] = np.maximum(groom["pigment_mm"][rows], arc[:, -1])
     return len(rows)
 
 
-def _shorten(p, arc, last, *, edge=0.04):
+def stand_in(groom):
+    """For every hair itself, or the nearest hair that is not a stub."""
+    ids = np.arange(len(groom["points"]))
+    stub = groom.get("stub")
+    if stub is None or not stub.any() or stub.all():
+        return ids
+    roots = groom["points"][:, 0]
+    ids[stub] = ids[~stub][cKDTree(roots[~stub]).query(roots[stub])[1]]
+    return ids
+
+
+def _least(count):
+    return 1.2 * EDGE * count
+
+
+def _shorten(p, arc, last):
     """The hair up to station ``last``, with its full number of stations.
 
     Stations are dense at the root and in curls. Follow their own order, so that
     no turn is drawn with fewer of them than before, and keep the seat, which is
-    the first edge. No edge is shorter than ``edge`` millimeters.
+    the first edge. No edge is shorter than ``EDGE``.
     """
     count = len(p)
-    stop = min(max(arc[last], 1.2 * edge * count), arc[-1])
+    stop = min(max(arc[last], _least(count)), arc[-1])
     end = np.interp(stop, arc, np.arange(count))
     goal = np.interp(
         np.r_[0.0, np.linspace(1.0, end, count - 1)], np.arange(count), arc
     )
-    step = np.maximum(np.diff(goal), edge)
-    spare = step - edge
-    step = edge + spare * max(stop - edge * len(step), 0.0) / max(spare.sum(), 1e-9)
+    step = np.maximum(np.diff(goal), EDGE)
+    spare = step - EDGE
+    step = EDGE + spare * max(stop - EDGE * len(step), 0.0) / max(spare.sum(), 1e-9)
     goal = np.r_[0.0, step.cumsum()].clip(max=arc[-1])
     return np.column_stack([np.interp(goal, arc, x) for x in p.T])

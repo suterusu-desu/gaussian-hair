@@ -520,6 +520,7 @@ def reconstruct(
     airy["cleared_skin"] = clear_skin(
         out, subset(48), head.center, rows=np.flatnonzero(out["airy"])
     )
+    out.pop("stub", None)
     apply_material(out, intrinsic)
     save_airy(stage / "airy.npz", out)
     model["airy_sha256"] = np.asarray(_digest(stage / "airy.npz"))

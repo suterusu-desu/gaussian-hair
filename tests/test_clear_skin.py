@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from gaussian_hair_groom.clear_skin import clear_skin, crossing
+from gaussian_hair_groom.clear_skin import clear_skin, crossing, stand_in
 from gaussian_hair_groom.fiber_families import hairpins
 from gaussian_hair_groom.hair_groom import strand_shape
 from gaussian_hair_groom.rod_geometry import bend_admissible, distances
@@ -88,9 +88,19 @@ def test_a_stub_can_still_be_seated():
     hair = np.column_stack((0 * y, y, -np.sqrt((BALL + lift) ** 2 - y**2)))[None]
     hair = hair.astype("f4")
     assert seated(hair)[0]
-    assert clear_skin({"points": hair}, views(), CENTER) == 1
+    groom = {"points": hair}
+    assert clear_skin(groom, views(), CENTER) == 1
     assert distances(hair).sum() < 7
     assert seated(hair)[0]
+    assert groom["stub"].tolist() == [True]
+
+
+def test_a_stub_is_replaced_by_its_nearest_neighbor():
+    roots = np.array([[0, 0, 0], [9, 0, 0], [4, 0, 0], [30, 0, 0]], "f4")
+    points = roots[:, None] + np.linspace(0, 1, 5)[None, :, None] * [0, 0, 5]
+    assert stand_in({"points": points}).tolist() == [0, 1, 2, 3]
+    groom = {"points": points, "stub": np.array([False, False, True, False])}
+    assert stand_in(groom).tolist() == [0, 1, 0, 3]
 
 
 def test_a_curl_keeps_the_stations_that_draw_it():

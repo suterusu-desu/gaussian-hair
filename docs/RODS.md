@@ -493,9 +493,9 @@ least three views say so and they outnumber those that see hair by three to two.
 The fringe draws three times as many arcs as it needs and keeps those that touch
 no empty place. After all finishing steps, a hair that still runs into one ends
 just before it (`finish.cleared_skin`), and so do loose hairs
-(`airy.cleared_skin`). A hair whose root lies in such a place becomes a stub, so
-follicles stay in place. `polish` keeps the original of
-each hair that it would move onto bare skin.
+(`airy.cleared_skin`). A hair whose root lies in such a place is not drawn, and
+its nearest neighbor is drawn once more. `polish` keeps the original of each hair
+that it would move onto bare skin.
 
 ## Combed hair beside the face
 

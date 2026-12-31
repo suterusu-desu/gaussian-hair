@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from scipy.spatial import cKDTree
 
+from .clear_skin import stand_in
 from .fiber_families import hairpins, transport_offset
 from .fiber_fit import apply_material
 from .follicle_field import (
@@ -324,11 +325,13 @@ def sample_distribution(source, model, optics, host, scalp, budget):
     ids, random = progressive(
         weights, order, budget, int(model["random_seed"]), source["macro"]
     )
+    # A stub on bare skin grows nowhere. Draw its neighbor instead.
+    ids = stand_in(source)[ids]
     size = patch_size(roots)
     data = {
         k: a[ids]
         for k, a in source.items()
-        if k not in ("eumelanin", "pheomelanin", "roughness", "absorbers")
+        if k not in ("eumelanin", "pheomelanin", "roughness", "absorbers", "stub")
     }
     portion = []
     chunk = min(16384, max(1, 3200000 // source["points"].shape[1]))
