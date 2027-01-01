@@ -324,7 +324,14 @@ def reconstruct(
     opened = 0
     if np.median(distances(g["points"]).sum(1)) > 1.45 * head.width:
         g, opened = open_part(head, g, np.random.default_rng(902))
-    chart = ScalpChart.build(head, field, quantile=quantile)
+    chart_field = field
+    if "ridge_rods" in g:
+        from .dark_ridges import keyed
+
+        if not (measured and job.meta.get("recover_dark_strands") and "dark_ridge" in field):
+            raise ValueError("Ridge rod allocation requires measured ridge evidence")
+        chart_field, _ = keyed(field)
+    chart = ScalpChart.build(head, chart_field, quantile=quantile)
     np.savez(stage / "chart.npz", **asdict(chart))
     solid = Solid(body.v, body.t, probe, 1.0, 10.0, resolution=256)
     # The inverse solver needs neither dual cells nor the legacy distance map.
@@ -350,8 +357,17 @@ def reconstruct(
     def subset(n):
         return subset_photographs(job.capture, job.train, views, n)
 
+    seed_views = subset(42)
+    if "ridge_rods" in g:
+        # Recovered fine lines are optical evidence, not a reason to change
+        # which scanline bounds constrain every established guide.
+        base_support = HairSupport(chart_field, domain(job.mesh)[1], brow_faces(job.mesh))
+        seed_views = []
+        for index in job.views(42):
+            view = photograph(job.capture, scalp, index, support=base_support)
+            seed_views.append({k: view[k] for k in ("W", "K", "matte")})
     seed = reduce_guides(
-        g, head, chart, subset(42), field=field, count=count, stations=stations
+        g, head, chart, seed_views, field=field, count=count, stations=stations
     )
     drape = {}
     if measured and body is not scalp:

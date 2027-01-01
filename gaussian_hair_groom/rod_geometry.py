@@ -168,9 +168,7 @@ def curtain_budget(host, g, ranked, field, count):
     return ids
 
 
-def reduce_guides(
-    g, host, chart, views, *, field=None, count=6200, stations=56, seed=712
-):
+def ranked_guides(g, host, count, seed):
     """Select one smooth real trajectory per seed family before filling vacancies."""
     rng = np.random.default_rng(seed)
     ok = np.flatnonzero(np.isin(g["host"], host.eligible) & ~g["wisp"].astype(bool))
@@ -188,8 +186,20 @@ def reduce_guides(
     fresh = np.r_[True, np.diff(parent[order]) != 0]
     priority = ~fresh + rng.random(len(order)) * 0.85 + (length[order] < 16) * 5
     ranked = ok[order[np.argsort(priority)]]
+    return ranked, np.median(length)
+
+
+def reduce_guides(
+    g, host, chart, views, *, field=None, count=6200, stations=56, seed=712
+):
+    """Fit the chart envelope without reseeding unrelated families."""
+    ranked, typical = ranked_guides(g, host, count, seed)
     ids = ranked[:count]
-    if field is not None and np.median(length) > 1.45 * host.width:
+    if "ridge_rods" in g:
+        from .dark_ridges import rod_slots
+
+        ids, restored = rod_slots(g, ranked, count, stations, seed)
+    elif field is not None and typical > 1.45 * host.width:
         ids = curtain_budget(host, g, ranked, field, count)
     if len(ids) < count:
         raise ValueError("Insufficient distinct physical seed curves")
@@ -220,6 +230,11 @@ def reduce_guides(
         dx = silhouette_fit(p, host.center, views, host.width)
         p -= root[..., None] * smooth(dx, 1.1) * (0.9 if long else 0.08)
     p = respace(smooth(p, 0.64), stations)
+    if "ridge_rods" in g:
+        # Already swept at this resolution. Smoothing through a tight
+        # bend here can put the recovered shaft back inside the head.
+        p[restored] = respace(g["points"][ids[restored]].astype(float), stations)
+        rank[restored] = chart.sample(p[restored])[..., 3]
     return {
         "rest": p,
         "ids": ids,

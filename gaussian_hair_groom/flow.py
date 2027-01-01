@@ -226,6 +226,14 @@ def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
     ids = list(ids)
     x = np.asarray(splats["x"], "f4")
     sight = Sight(mesh, splats, 3.0 * scale)
+    extension = None
+    if "dark_ridge" in splats:
+        from .dark_ridges import ridge_rows
+
+        extension = ridge_rows(splats)
+        # A restored wisp is a new measurement. It must not change the
+        # coarse optical front used to observe the existing locks.
+        sight.mass[extension] = 0
     # The calibrated plan already chose distinct directions. A tangent plane
     # constrains an axis once, regardless of the photometric mass it represents.
     # Suppress nearly coincident rays even if they came from separate paths.
@@ -264,6 +272,10 @@ def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
             seen[rows] += share
             normal[rows] += share * toward
     keep = (seen > 0.02 * weights.sum()) & (matte > 0.5 * seen) & (votes > 0)
+    if extension is not None:
+        keep[extension] = False
+        extra = np.flatnonzero(extension & (seen > 0.02 * weights.sum()))
+        extra_normals = unit(normal[extra])
     keep[keep] = attached(x[keep], 4 * scale)
     if keep.sum() < 64:
         raise ValueError("Too few hair points are visible in the training views")
@@ -284,6 +296,20 @@ def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
     full = np.empty((len(x), 3, 3))
     for c, (j, k) in enumerate(pairs):
         full[:, j, k] = full[:, k, j] = tensor[:, c]
+    indices = np.flatnonzero(keep)
+    if extension is not None and len(extra):
+        # Each added direction already has intersecting planes and a
+        # continuous 3D path to a retained lock. Keep these measurements
+        # separate from the keyed neighborhood average.
+        lines = splats["orbit_planes"][extra]
+        traces = fuse_planes(lines, lines, splats["still_planes"][extra])
+        extra_matrix = np.empty((len(extra), 3, 3))
+        for c, (j, k) in enumerate(pairs):
+            extra_matrix[:, j, k] = extra_matrix[:, k, j] = traces[:, c]
+        full = np.concatenate([full, extra_matrix])
+        x = np.concatenate([x, splats["x"][extra]])
+        normal = np.concatenate([normal, extra_normals])
+        indices = np.concatenate([indices, extra])
     values, axes = np.linalg.eigh(full)
     # One small eigenvalue: planes meet along a line. Two: seen from one side only.
     confidence = (values[:, 1] - values[:, 0]) / np.maximum(values.sum(1), 1e-9)
@@ -292,7 +318,7 @@ def measure(capture, mesh, splats, ids, scale=1.0, workers=6):
         "direction": axes[:, :, 0].astype("f4"),
         "normal": normal.astype("f4"),
         "confidence": confidence.clip(0, 1).astype("f4"),
-        "index": np.flatnonzero(keep),
+        "index": indices,
     }
 
 

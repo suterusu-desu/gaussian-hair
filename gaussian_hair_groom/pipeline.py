@@ -96,6 +96,18 @@ class Pipeline:
         if m.get("rods") is not None and m.get("direct") is not None:
             raise ValueError("Choose one final fit, rods or direct")
         self.capture = Capture(manifest)
+        recover = m.get("recover_dark_strands", False)
+        if type(recover) is not bool or (
+            recover
+            and (
+                not m.get("separate_hair")
+                or self.capture.mode != "dark"
+                or m.get("rods") is None
+            )
+        ):
+            raise ValueError(
+                "recover_dark_strands needs automatic dark hair separation and rods"
+            )
         self.train, self.hold = m["train"], m["hold"]
         validate_views(len(self.capture.frames), self.train, self.hold, m)
         for ids in [
@@ -185,7 +197,12 @@ class Pipeline:
             from .fiber_evidence import separate
 
             a, separation = separate(
-                self.capture, self.mesh, a, self.views(40), self._probe()
+                self.capture,
+                self.mesh,
+                a,
+                self.views(40),
+                self._probe(),
+                recover_dark_strands=self.meta.get("recover_dark_strands", False),
             )
             np.savez(self.root / "hair-field.npz", **a, manifest=np.asarray(self.tag))
         width = np.ptp(self.mesh["vertices"][domain(self.mesh)[0], 0])
@@ -243,6 +260,8 @@ class Pipeline:
         if self.meta.get("separate_hair") and not raw:
             if a.pop("manifest").item() != self.tag:
                 raise ValueError("Changed capture, repeat hair separation in flow")
+            if ("dark_ridge" in a) != self.meta.get("recover_dark_strands", False):
+                raise ValueError("Ridge evidence disagrees with the capture manifest")
         if "train" not in a:
             raise ValueError(
                 "Declare upstream Gaussian training row IDs in the splat archive"
@@ -252,15 +271,20 @@ class Pipeline:
             raise ValueError("Foreign training views")
         return a
 
+    def _seed_fields(self):
+        from .dark_ridges import keyed
+
+        return keyed(self.field(), self.measured())
+
     def volume(self):
         m = self.meta
-        a = self.field()
+        a, flow = self._seed_fields()
         v = Volume.build(
             self.capture,
             a,
             m.get("volume", self.views(48)),
             m.get("voxel_mm", 2.5),
-            self.measured(),
+            flow,
         )
         v.save(self.root / "volume.npz")
         save(
@@ -306,8 +330,7 @@ class Pipeline:
     def fit(self):
         from .auto_seed import combine, seed
 
-        flow = self.measured()
-        source = self.field()
+        source, flow = self._seed_fields()
         options = self.meta.get("auto_seed", {})
         if flow is None:
             v, s = self.surface()
@@ -367,6 +390,18 @@ class Pipeline:
 
             initial = load(self.root / "initial.npz")
             initial["curves"] = prepare_guides(initial["curves"], s.config.scale)
+            if m.get("recover_dark_strands"):
+                from .dark_ridges import extend
+
+                initial = extend(
+                    initial,
+                    s,
+                    self.measured(),
+                    self.field(),
+                    self.capture,
+                    self.views(28),
+                    self._probe(),
+                )
             np.savez(self.fitted(), **initial)
             return
         if s.measured:
@@ -424,10 +459,20 @@ class Pipeline:
         fit = load(self.fitted())
         sections = m.get("sections", True)
         views = m.get("prune", self.views(12))
+        extra = None
+        if m.get("recover_dark_strands") and self._route_seed():
+            start = len(load(self.root / "initial.npz")["curves"])
+            extra = {k: v[start:] for k, v in fit.items()}
+            fit = {k: v[:start] for k, v in fit.items()}
         if s.measured:
             from .supply import curtain_target
 
-            s.curtain = curtain_target(s.config, self.field())
+            field = self.field()
+            if extra is not None:
+                from .dark_ridges import keyed
+
+                field, _ = keyed(field)
+            s.curtain = curtain_target(s.config, field)
         q, h, b, owner = bundles(
             s, fit, probe, rng, m.get("bundles", 15000), sections, m.get("profile")
         )
@@ -435,13 +480,19 @@ class Pipeline:
             from .rod_routes import measured_routes
 
             routes = measured_routes(self, q, h, b, owner)
+            if extra is not None:
+                from .dark_ridges import insert_routes
+
+                insert_routes(s, probe, extra, start, routes, m["rods"])
+
             np.savez(self.root / "routes.npz", route_manifest=self.tag, **routes)
             save(
                 self.root / "growth.json",
                 {
                     "manifest": self.tag,
                     "measured_routes": len(q),
-                    "guides": len(fit["curves"]),
+                    "guides": len(fit["curves"])
+                    + (len(extra["curves"]) if extra is not None else 0),
                     "train": self.views(64),
                 },
             )

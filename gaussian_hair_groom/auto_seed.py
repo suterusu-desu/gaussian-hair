@@ -261,6 +261,8 @@ def defaults(mesh, volume, style, source):
                 # Fit a dark diffuse anchor from robust RGB, suppressing specular tails.
                 x = field["x"]
                 valid = volume.lookup(volume.support, x) > 0.2
+                if "dark_ridge" in field:
+                    valid &= ~field["dark_ridge"]
                 rgb = field["rgb"][valid]
                 if len(rgb):
                     options["color"] = (

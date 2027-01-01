@@ -35,6 +35,10 @@ def photograph(capture, scalp, index, *, support=None):
             depth[gap] = np.minimum(depth[gap], np.where(body < 0, 1e6, z))
     if support is not None:
         hair = support(W, K, depth.reshape(hair.shape), hit.reshape(hair.shape), hair)
+        if hasattr(support, "restore"):
+            hair = support.restore(
+                W, K, depth.reshape(hair.shape), hit.reshape(hair.shape), rgb, hair
+            )
     axis, weight = tangents(rgb, hair)
     inside = cv2.dilate((hair > 0.05).astype("u1"), np.ones((3, 3), "u1"))
     away = cv2.distanceTransform(1 - inside, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)

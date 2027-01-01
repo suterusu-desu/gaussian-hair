@@ -167,6 +167,40 @@ class HairSupport:
         self.order = np.arange(len(self.x))
         self.growth = growth
         self.brows = brows
+        self.ridges = None
+        if "dark_ridge" in splats:
+            from .dark_ridges import ridge_rows
+
+            self.ridges = np.flatnonzero(ridge_rows(splats))
+
+    def restore(self, w, k, depth, triangle, rgb, hair):
+        """Return measured dark lines only where recovered strands cover skin."""
+        if self.ridges is None or not len(self.ridges):
+            return hair
+        from .fiber_sensor import line_signal
+
+        # A ridge can be pale relative to the automatic key. Its own
+        # foreground must still be dark relative to both sides of the fiber.
+        camera = self.x @ w[:3, :3].T + w[:3, 3]
+        t = _integrate(
+            self.ridges,
+            camera,
+            self.cov,
+            self.opacity,
+            k,
+            w[:3, :3],
+            np.empty((0, 0, 5), "f4"),
+            depth,
+            np.empty((0, 0), "f4"),
+            True,
+        )
+        visible = (triangle >= 0) & (t < 1)
+        if self.brows is not None:
+            visible &= ~self.brows[triangle]
+        if not visible.any():
+            return hair
+        _, _, ridge = line_signal(rgb, np.zeros_like(hair))
+        return np.maximum(hair, visible * (1 - t) * ridge)
 
     def __call__(self, w, k, depth, triangle, hair):
         import cv2
@@ -354,7 +388,7 @@ def rooted_support(mesh, x, host_id, distance, keep):
     return rooted
 
 
-def separate(capture, mesh, splats, rows, probe):
+def separate(capture, mesh, splats, rows, probe, *, recover_dark_strands=False):
     """Measure the orbit first, then fuse native-resolution hair sensors."""
     from .flow import spread
 
@@ -365,6 +399,15 @@ def separate(capture, mesh, splats, rows, probe):
     x = splats["x"]
     planes = np.zeros((len(x), 6), "f4")
     support = np.zeros((len(x), 6), "f4")
+    ridges = None
+    if recover_dark_strands:
+        from .dark_ridges import DarkRidges
+
+        if capture.mode != "dark" or len(indices) != len(np.unique(indices)):
+            raise ValueError(
+                "Dark strand recovery requires distinct dark-key training views"
+            )
+        ridges = DarkRidges(len(x))
     swatches = []
     stills = capture.stills
     palette = training_palette(capture, indices[:12]) if stills else None
@@ -376,7 +419,7 @@ def separate(capture, mesh, splats, rows, probe):
         w = np.asarray(w, "f4")
         z, ears = host(w, key, pixels.shape[:2])
         votes = ordered_votes(splats, w, key, pixels, z, ears)
-        amount, hair, wall, ear, a, b, confidence = votes.T
+        amount, hair, _wall, _ear, a, b, confidence = votes.T
         # Cap influence from a large footprint. Keep the integrated
         # transmittance weighting for small or partially occluded samples.
         weight = share / (1 + 0.49 * amount)
@@ -384,6 +427,8 @@ def separate(capture, mesh, splats, rows, probe):
             support[:, :4] += votes[:, :4] * weight[:, None]
             support[:, 4] += (amount > 0.0004) & (hair > amount * 0.3)
             support[:, 5] += np.hypot(a, b) * weight
+            if ridges is not None:
+                ridges.observe(splats, w, key, rgb, alpha, bg, z, ears, weight)
         active = (confidence > 1e-5) & (amount > 0.0001)
         if active.any():
             local = interpretation_planes(x[active], w, key, votes[active, 4:])
@@ -422,6 +467,13 @@ def separate(capture, mesh, splats, rows, probe):
         raise ValueError(
             "No exterior hair support. Check mesh alignment and hair masks."
         )
+    if ridges is not None:
+        added = ridges.extensions(
+            mesh, host.brows, splats, support, host_id, distance, keep
+        )
+        planes[added] = ridges.planes[added]
+        stats["dark_ridge_added"] = int(added.sum())
+        keep |= added
     stats["ear_curls"] = int((keep & (support[:, 3] > 0.01 * support[:, 0])).sum())
     stats["stills"] = {}
     # Independent orientation votes. A photographic part may be exposed
@@ -451,5 +503,7 @@ def separate(capture, mesh, splats, rows, probe):
     )
     if "source_index" in splats:
         out["source_index"] = splats["source_index"][keep]
+    if ridges is not None:
+        out["dark_ridge"] = added[keep]
     stats.update(input=len(x), retained=int(keep.sum()), cameras=indices.tolist())
     return out, stats

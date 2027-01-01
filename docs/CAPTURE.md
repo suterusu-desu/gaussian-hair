@@ -50,6 +50,30 @@ gaussian-hair-groom package job/capture.json
 
 Use `--matte-mode supplied` for hair coverage mattes. A whole-person foreground matte includes skin, so use `dark` or prepare hair-specific masks when that is all the bundle contains. The bundle and cameras must use millimeters.
 
+For an unmodified measured-rod recipe with automatic dark separation, set
+`"recover_dark_strands": true` in the new manifest before running flow to
+test thin locks over skin. This is opt-in. The detector needs a dark valley,
+independent camera directions, a connection to an existing lock and space
+outside the host. A brow or a single dark edge is insufficient. Inspect
+`flow.json` for `separation.dark_ridge_added` and `hair-field.npz` for
+the `dark_ridge` mask. Use `flow.npz`'s `index` to select measured rows
+and `raw_index` in the field to return to the input splats.
+
+Volume and automatic guide seeding still use the original evidence.
+The rod seed appends seated, clearance-tested guides. In the measured
+route shortcut, each accepted guide can replace a redundant sibling
+within the same total trial budget. Each old family retains at least
+one route. For short styles the selection happens before insertion,
+so changing a parent cannot shuffle the rod allocation. Replacements
+must clear the host at both route and rod resolution. In `routes.npz`,
+`ridge_rods` lists the selected route IDs and `ridge_replaced` marks
+the replaced rows of `rods/rest.npz`. Both are absent when no short-style
+replacement was accepted. Long styles use the original curtain allocation.
+For recipes with custom post-growth edits the full groom
+stage still applies. The optical fit can restore visible dark lines where
+recovered evidence projects over the head. Candidate paths still need
+the final optical solve, motion checks and image review.
+
 With `--rods`, the converter sets `separate_hair` and links the calibrated hair exposures from the bundle's optional `stills` array as `hair_stills`. The conversion leaves the pixels at full resolution. An entry like this describes a single crop with an independent camera.
 
 ```json

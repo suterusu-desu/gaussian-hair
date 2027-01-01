@@ -111,7 +111,7 @@ def line_signal(rgb, alpha):
     return axis, reliability, strength
 
 
-def exposure(rgb, alpha, swatch, *, max_side=1280, tile=512):
+def exposure(rgb, alpha, swatch, *, max_side=1280, tile=512, dark_ridges=False):
     """Reduce *measurements*, never the input to the ridge detector.
 
     The first two channels are area coverage of hair and studio background.
@@ -132,7 +132,12 @@ def exposure(rgb, alpha, swatch, *, max_side=1280, tile=512):
             img, a = rgb[window], alpha[window]
             tile_rgb = img.astype("f4")
             bg = _ramp(1 - (np.abs(tile_rgb - swatch).max(2) - 4) / 20) * (1 - a)
-            axis, valid, _ = line_signal(img, a)
+            if dark_ridges:
+                # Zero nearby alpha excludes glints. Measure the unmasked
+                # dark-valley response even where the color key failed.
+                axis, _, valid = line_signal(img, np.zeros_like(a))
+            else:
+                axis, valid, _ = line_signal(img, a)
             values = np.concatenate(
                 (
                     a[..., None],
