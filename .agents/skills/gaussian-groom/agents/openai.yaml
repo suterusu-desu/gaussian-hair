@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gaussian Groom"
+  short_description: "Fit measured strands and verify moving roots"
+  default_prompt: "Use $gaussian-groom to recover measured strands while preserving the existing families, then verify the exported groom."
